@@ -223,3 +223,15 @@ h3 { font-size: 20px; margin: 0 0 8px; color: var(--navy); letter-spacing: -.01e
 }
 
 .btn.missing { background: #c9ced8; color: #fff; box-shadow: none; cursor: default; transform: none; }
+
+/* --------------------------------------------------------- source code --- */
+.source { background: var(--bg-soft); }
+.source-inner { display: grid; grid-template-columns: 1.2fr .8fr; gap: 56px; align-items: center; }
+.source .sub { margin-bottom: 24px; }
+.repo-card { display: flex; flex-direction: column; gap: 8px; padding: 32px; border-radius: 18px; background: #0d1117; color: #e6edf3; box-shadow: 0 30px 60px -30px rgba(15, 27, 61, .6); transition: transform .2s ease, box-shadow .2s ease; }
+.repo-card:hover { text-decoration: none; transform: translateY(-3px); box-shadow: 0 36px 70px -30px rgba(15, 27, 61, .7); }
+.repo-card .gh { width: 44px; height: 44px; fill: #e6edf3; margin-bottom: 10px; }
+.repo-name { font: 600 22px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #fff; }
+.repo-desc { color: #9aa4b2; font-size: 15px; }
+.repo-cta { margin-top: 14px; color: #58a6ff; font-weight: 600; }
+@media (max-width: 960px) { .source-inner { grid-template-columns: 1fr; gap: 32px; } }
