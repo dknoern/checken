@@ -2,8 +2,8 @@
 //!
 //! How it fits together (see MECHANICS.md, "Plaid"), following Plaid's
 //! Quickstart advice that access tokens stay on the server:
-//! - Checken talks only to the person's Plaid server (default
-//!   http://localhost:8000). It never holds an access token or the Plaid keys;
+//! - Checken talks only to its bank server (default
+//!   https://checken.tipslap.com; http://localhost:8000 when run locally). It never holds an access token or the Plaid keys;
 //!   it knows each bank connection by its item id.
 //! - Connecting: `POST /api/create_link_token` gives a link token, Plaid Link
 //!   runs in the browser (a small page Checken serves on this computer only),
@@ -32,6 +32,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+
+/// Checken's bank server (Plaid and Bank Sync), on AWS behind CloudFront.
+/// Developers running the server on their own computer set
+/// http://localhost:8000 in Bank Connections (or CHECKEN_PLAID_SERVER).
+pub const DEFAULT_SERVER: &str = "https://checken.tipslap.com";
 
 /// One bank connection (a Plaid "item").
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -73,7 +78,7 @@ pub struct PlaidData {
     /// which a removal at the bank only unlinks, never deletes).
     #[serde(default)]
     pub created: std::collections::BTreeSet<u64>,
-    /// The Plaid server (blank = http://localhost:8000).
+    /// The Plaid server (blank = DEFAULT_SERVER).
     #[serde(default)]
     pub server_url: String,
     /// This copy of Checken's private key with that server (for Bank Sync);
@@ -85,7 +90,7 @@ pub struct PlaidData {
 impl PlaidData {
     pub fn server(&self) -> String {
         let s = self.server_url.trim().trim_end_matches('/');
-        if s.is_empty() { "http://localhost:8000".into() } else { s.to_string() }
+        if s.is_empty() { DEFAULT_SERVER.into() } else { s.to_string() }
     }
 
     /// The server and this copy of Checken's key with it, for requests.
@@ -212,6 +217,9 @@ fn send(ep: &Endpoint, method: &str, path: &str, body: Option<&Value>) -> Result
     cfg.push_str(&format!("request = {}\n", curl_quote(method)));
     cfg.push_str("write-out = \"\\n%{http_code}\"\n");
     if !ep.key.is_empty() {
+        // Both: CloudFront (the server on AWS) passes X-Checken-Key on for
+        // every request, but Authorization only for some.
+        cfg.push_str(&format!("header = {}\n", curl_quote(&format!("X-Checken-Key: {}", ep.key))));
         cfg.push_str(&format!("header = {}\n", curl_quote(&format!("Authorization: Bearer {}", ep.key))));
     }
     if let Some(b) = body {
@@ -271,6 +279,23 @@ fn answer(code: u16, v: Value) -> Result<Value, String> {
         return Err(format!("{msg}{}", if code_name.is_empty() { String::new() } else { format!(" ({code_name})") }));
     }
     Ok(v)
+}
+
+/// A problem from the server, said plainly: whether it couldn't be reached
+/// or answered with an error, plus what to do about the errors that are the
+/// server's setup rather than the person's bank.
+pub fn explain(server: &Endpoint, err: &str) -> String {
+    if err.starts_with("Couldn't reach") || err.starts_with("Couldn't start curl") {
+        return format!("Couldn't reach the bank server at {server}. {err}");
+    }
+    let hint = if err.contains("INVALID_API_KEYS") {
+        " This is the server's setup, not your bank: its Plaid keys don't match its Plaid environment (sandbox or production)."
+    } else if err.contains("INVALID_PRODUCT") || err.contains("PRODUCTS_NOT_SUPPORTED") {
+        " This is the server's setup: check its PLAID_PRODUCTS."
+    } else {
+        ""
+    };
+    format!("The bank server at {server} reported a problem: {err}{hint}")
 }
 
 // ----------------------------------------------------------- Bank Sync ----
@@ -945,6 +970,14 @@ mod tests {
         // Bodies with quotes and backslashes reach the server intact.
         let err = exchange(&ep, "a\"b\\c").unwrap_err();
         assert!(err.contains("SUBSCRIPTION_REQUIRED"), "{err}");
+    }
+
+    #[test]
+    fn server_problems_are_explained() {
+        let ep = Endpoint { url: "https://bank.example".into(), key: String::new() };
+        let e = explain(&ep, "invalid client_id or secret provided (INVALID_API_KEYS)");
+        assert!(e.starts_with("The bank server at https://bank.example reported a problem") && e.contains("sandbox or production"), "{e}");
+        assert!(explain(&ep, "Couldn't reach the Plaid server (refused). Is it running?").starts_with("Couldn't reach the bank server"));
     }
 
     #[test]

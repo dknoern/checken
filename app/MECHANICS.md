@@ -175,8 +175,9 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
 
 - Registration: the first bank action asks the server for a key (`POST /api/billing/register`);
   the server keeps only its SHA-256 (`node/.data/subscribers.json`, 0600). Checken keeps it in
-  the ledger (`plaid.subscriber_key`) and sends it as `Authorization: Bearer`, passed to curl as a
-  config on its input (never on the command line). A server that doesn't know the key → register
+  the ledger (`plaid.subscriber_key`) and sends it as `X-Checken-Key` and `Authorization: Bearer`
+  (CloudFront, in front of the AWS server, passes X-Checken-Key on for every method), handed to curl
+  as a config on its input (never on the command line). A server that doesn't know the key → register
   again. A different server URL in Bank Connections → a new key. Purge All Data and restoring an
   older backup keep the key (the subscription belongs to the person).
 - Check: before connecting or updating, `GET /api/billing/status`. Not subscribed → the "Turn on
@@ -196,3 +197,36 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
 - Bank Connections shows "Active, $2.00/month. Renews <date>." (or cancelled/ended/payment
   problem) with Manage Subscription… (Stripe's customer portal in the browser) or Subscribe….
 - No Stripe key on the server, or an older server: Bank Sync is free, as before.
+
+## Bank server on AWS (quickstart node/infra, AWS CDK)
+
+Checken's default server is https://checken.tipslap.com (CloudFront with the *.tipslap.com
+certificate, Route 53 A/AAAA alias records in the tipslap.com zone; stack CheckenServer in us-west-2).
+A ledger with no server set uses it; Bank Connections can point at http://localhost:8000 instead.
+A key from another server is unknown there, so Checken registers again automatically; banks
+connected on another server must be connected again.
+
+The same server runs locally (`node index.js`, files in node/.data) or on AWS:
+CloudFront → Lambda function URL → Lambda (node/lambda.js → index.js through serverless-http).
+- Storage: node/store.js. Files by default; `STORAGE=dynamodb` uses one DynamoDB table (pk
+  ITEM#/SUB#/KEY#; indexes byOwner, byStripeCustomer; the key lookup is written with the
+  subscriber in one transaction and read consistently, so a new Checken can use its key at once).
+- Secrets: Plaid/Stripe keys in a Secrets Manager JSON secret, read when a copy of the function
+  starts; CloudFront sends a secret `x-origin-verify` header that the server requires, so the
+  function URL can't be used directly.
+- CloudFront: no caching, all methods, all viewer headers but Host; a viewer-request function
+  copies Host to `x-checken-host`, so Stripe's return pages use the address the browser used
+  (a custom domain too). Origin timeout 60 s, Lambda 60 s, first-sync wait 12 × 2 s.
+- Custom domain: cdk context domainName + certificateArn (us-east-1), optional Route 53 zone.
+- Logs: Plaid access tokens are blanked out before logging (CloudWatch, 1 month).
+
+## Add Account: connect a bank directly
+
+The Add Account window's first step starts with a full-width "Connect a Bank Account" tile (bank
+icon with a download arrow, "Download accounts and transactions from your bank"), above "Or add an
+account yourself" and the four kinds of account. The details step for Banking, Credit Card and
+Investment also has "Rather download it from your bank? Connect a Bank Account…". Either closes
+the window and starts the same flow as File › Connect a Bank Account: the Bank Sync subscription
+check (and the Turn on Bank Sync window if needed), Plaid Link, then Connect accounts, where each
+bank account becomes a new Checken account by default (or goes into a matching one already here),
+and the first download sets its starting balance to the bank's.

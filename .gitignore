@@ -5,6 +5,9 @@ agent-session.jsonl
 build-activity.log
 feed.json
 usage.json
+# Copies iCloud Drive makes of those ("feed 2.json") when two versions collide
+feed *.json
+usage *.json
 craft.json
 checks/
 inbox/

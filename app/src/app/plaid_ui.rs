@@ -96,11 +96,11 @@ pub struct PlaidUi {
 
 /// Before bank work: registers this Checken with the server if needed and
 /// checks its Bank Sync subscription. False means stop: the person has to
-/// subscribe first (the window for that opens) or the server didn't answer.
+/// subscribe first (the window for that opens) or the server had a problem.
 fn gate(server: &mut Endpoint, after: After, say: &dyn Fn(Msg)) -> bool {
     match plaid::check_access(server) {
         Err(e) => {
-            say(Msg::Failed(format!("The Plaid server at {server} didn't answer: {e}")));
+            say(Msg::Failed(plaid::explain(server, &e)));
             false
         }
         Ok((access, key)) => {
@@ -157,7 +157,7 @@ impl App {
             }
             let link_token = match plaid::create_link_token(&server) {
                 Ok(t) => t,
-                Err(e) => return say(Msg::Failed(format!("The Plaid server at {server} didn't answer: {e}"))),
+                Err(e) => return say(Msg::Failed(plaid::explain(&server, &e))),
             };
             // Link shows in Checken's own window (opened on the main thread).
             let open = |url: &str| {
@@ -201,7 +201,7 @@ impl App {
             let _ = plaid::hand_over_legacy_tokens(&server, &known);
             let items = match plaid::server_items(&server) {
                 Ok(v) => v,
-                Err(e) => return say(Msg::Failed(format!("The Plaid server at {server} didn't answer: {e}"))),
+                Err(e) => return say(Msg::Failed(plaid::explain(&server, &e))),
             };
             let Some((item_id, _)) = items.into_iter().find(|(id, _)| !known.contains(id)) else {
                 return say(Msg::Failed("Every bank on the Plaid server is already connected to Checken. To add another, use Connect a Bank Account.".into()));
@@ -904,7 +904,7 @@ impl App {
                     }
                 }
                 ui.add_space(10.0);
-                if ui.button("Add a bank already connected on the Plaid server (e.g. in the demo at localhost:3000)").clicked() {
+                if ui.button("Add a bank already connected on the Plaid server").clicked() {
                     demo = true;
                 }
                 ui.add_space(14.0);
@@ -938,7 +938,7 @@ impl App {
         }
         if (save || demo) && !close {
             let server_t = server.trim().trim_end_matches('/').to_string();
-            let new_url = if server_t == "http://localhost:8000" { String::new() } else { server_t };
+            let new_url = if server_t == plaid::DEFAULT_SERVER { String::new() } else { server_t };
             if new_url != self.ledger.plaid.server_url {
                 // A different server: this Checken registers with it afresh.
                 self.ledger.plaid.subscriber_key.clear();

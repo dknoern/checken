@@ -1,5 +1,7 @@
 //! The Add Account / Edit Account window. Adding is two steps: pick the kind
-//! of account, then fill in its name, type, starting date and balance.
+//! of account, then fill in its name, type, starting date and balance. Or,
+//! first on the list, connect a bank: Plaid Link, then the bank's accounts
+//! become Checken accounts that download their transactions (Bank Sync).
 
 use super::*;
 use chrono::Datelike;
@@ -38,6 +40,8 @@ pub struct AccountForm {
     confirm_delete: bool,
     error: Option<String>,
     focus: bool,
+    /// The person chose to connect a bank instead (Plaid).
+    connect: bool,
 }
 
 impl AccountForm {
@@ -111,6 +115,32 @@ fn group_icon(p: &egui::Painter, r: egui::Rect, group: &str) {
     }
 }
 
+/// A bank building with a download arrow, for "Connect a Bank Account".
+fn bank_icon(p: &egui::Painter, r: egui::Rect) {
+    let blue = ACCENT;
+    let st = Stroke::new(2.0, blue);
+    let w = r.height() * 1.05;
+    let b = egui::Rect::from_center_size(egui::pos2(r.left() + w / 2.0 + 2.0, r.center().y), egui::vec2(w, r.height()));
+    let roof = b.top() + b.height() * 0.3;
+    p.add(egui::Shape::convex_polygon(
+        vec![egui::pos2(b.left() - 2.0, roof), egui::pos2(b.center().x, b.top()), egui::pos2(b.right() + 2.0, roof)],
+        blue,
+        Stroke::NONE,
+    ));
+    for i in 0..4 {
+        let x = b.left() + 3.0 + i as f32 * (b.width() - 6.0) / 3.0;
+        p.line_segment([egui::pos2(x, roof + 3.0), egui::pos2(x, b.bottom() - 4.0)], st);
+    }
+    let base = egui::Rect::from_min_max(egui::pos2(b.left() - 2.0, b.bottom() - 3.0), egui::pos2(b.right() + 2.0, b.bottom()));
+    p.rect_filled(base, 1.0, blue);
+    // A download arrow beside it.
+    let ax = b.right() + (r.right() - b.right()) / 2.0 + 2.0;
+    let ast = Stroke::new(2.4, Color32::from_rgb(0x2f, 0x9a, 0x3a));
+    p.line_segment([egui::pos2(ax, r.top() + 6.0), egui::pos2(ax, r.bottom() - 6.0)], ast);
+    p.line_segment([egui::pos2(ax - 6.0, r.bottom() - 12.0), egui::pos2(ax, r.bottom() - 6.0)], ast);
+    p.line_segment([egui::pos2(ax + 6.0, r.bottom() - 12.0), egui::pos2(ax, r.bottom() - 6.0)], ast);
+}
+
 /// A right-aligned field label of fixed width, as in a Mac form.
 fn form_label(ui: &mut egui::Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(150.0, 30.0), Sense::hover());
@@ -132,6 +162,7 @@ impl App {
                 confirm_delete: false,
                 error: None,
                 focus: false,
+                connect: false,
             },
             None => AccountForm {
                 editing: None,
@@ -145,6 +176,7 @@ impl App {
                 confirm_delete: false,
                 error: None,
                 focus: false,
+                connect: false,
             },
         };
         self.account_form = Some(form);
@@ -238,6 +270,13 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
+        if f.connect && !close {
+            // Straight to the bank: Plaid Link, then the bank's accounts are
+            // offered as new Checken accounts (or into ones already here).
+            self.account_form = None;
+            self.plaid_connect(ctx, None);
+            return;
+        }
         if finish && !close {
             self.save_account_form(&mut f, &mut close);
         }
@@ -256,10 +295,46 @@ impl App {
         }
     }
 
-    /// Step one: a tile for each kind of account.
+    /// Step one: connect a bank (first), or a tile for each kind of account.
     fn choose_step(&self, ui: &mut egui::Ui, f: &mut AccountForm) {
         ui.label(RichText::new("What kind of account would you like to add?").size(20.0).color(NAVY));
         ui.add_space(8.0);
+
+        // Connect a bank: its accounts are added and download by themselves.
+        let full_w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(full_w, 86.0), Sense::click());
+        let p = ui.painter();
+        let hover = resp.hovered();
+        p.rect(
+            r,
+            8.0,
+            if hover { Color32::from_rgb(0xe3, 0xed, 0xfc) } else { Color32::from_rgb(0xf2, 0xf7, 0xff) },
+            Stroke::new(if hover { 1.5 } else { 1.0 }, if hover { ACCENT } else { Color32::from_rgb(0xa9, 0xc4, 0xee) }),
+            StrokeKind::Inside,
+        );
+        let icon = egui::Rect::from_min_size(egui::pos2(r.left() + 18.0, r.center().y - 17.0), egui::vec2(52.0, 34.0));
+        bank_icon(p, icon);
+        let x = icon.right() + 18.0;
+        p.text(egui::pos2(x, r.center().y - 11.0), Align2::LEFT_CENTER, "Connect a Bank Account", semibold_font(17.0), NAVY);
+        p.text(
+            egui::pos2(x, r.center().y + 13.0),
+            Align2::LEFT_CENTER,
+            "Download accounts and transactions from your bank",
+            FontId::proportional(13.5),
+            MUTED,
+        );
+        p.text(r.right_center() - egui::vec2(18.0, 0.0), Align2::RIGHT_CENTER, "›", FontId::proportional(26.0), ACCENT);
+        if resp
+            .on_hover_text("Sign in to your bank through Plaid. Bank Sync is $2/month on servers that charge for it.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            f.connect = true;
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("Or add an account yourself").size(13.5).color(MUTED));
+        ui.add_space(2.0);
+
         let tile_w = (ui.available_width() - 14.0) / 2.0;
         for pair in CHOICES.chunks(2) {
             ui.horizontal(|ui| {
@@ -349,6 +424,17 @@ impl App {
         if let Some(e) = &f.error {
             ui.add_space(6.0);
             ui.label(RichText::new(e).color(RED));
+        }
+        // Adding a bank, card or investment account by hand: offer the bank instead.
+        if f.editing.is_none() && f.group != "Property & Debt" {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Rather download it from your bank?").color(MUTED));
+                let link = ui.link("Connect a Bank Account…").on_hover_text("Sign in to your bank through Plaid instead of entering this account by hand");
+                if link.clicked() {
+                    f.connect = true;
+                }
+            });
         }
     }
 

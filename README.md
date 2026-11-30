@@ -89,11 +89,14 @@ copy of your data is saved before the import. If something slipped through twice
 
 ## Connecting a bank with Plaid (optional)
 
-Checken can download transactions from your bank through Plaid. For safety, your Plaid keys and
-bank access tokens live **only on a server you run** (based on Plaid's
-[Quickstart](https://plaid.com/docs/quickstart/)); Checken never sees them.
+Checken can download transactions from your bank through Plaid, using the optional Bank Sync
+subscription ($2/month, paid with Stripe). The Plaid keys and bank access tokens live **only on
+Checken's bank server** at `https://checken.tipslap.com` (based on Plaid's
+[Quickstart](https://plaid.com/docs/quickstart/); its own README explains running it on AWS or
+locally). Checken never sees them.
 
-1. Start your Plaid Quickstart server so it answers on `http://localhost:8000`.
+1. Checken uses `https://checken.tipslap.com` unless you set another server. Developers running
+   the server on their own computer set `http://localhost:8000` in **Bank Connections**.
 2. In Checken choose **File ▸ Connect a Bank Account (Plaid)…** and sign in to your bank in the
    window that opens.
 3. Pick which Checken account each bank account should fill (or let Checken create new ones).
