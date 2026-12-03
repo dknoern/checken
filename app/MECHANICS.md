@@ -244,3 +244,21 @@ Every connection the server keeps for the subscriber counts, including ones Chec
 - Checken: Bank Connections shows "3 of 5 bank connections used" (red at the limit, with what to do);
   connecting at the limit shows "Bank connection limit reached" with Open Bank Connections, where
   unused connections can be removed; the Turn on Bank Sync window says "Connect up to 5 banks".
+
+## Bank Sync accounts: sign in with an emailed code
+
+A Bank Sync account is a verified email; the subscription and banks belong to it, so they follow
+the person to every computer they sign in on (replaces the earlier pairing codes).
+- Turn on Bank Sync: first "Your email" → "Email Me a Code" → "Enter the 6-digit code sent to …"
+  (digits only, signs in by itself at 6 digits; "send a new code", "use another email") → then the
+  payment step, with Stripe Checkout using that email. Paying needs a signed-in email.
+- An email that already has Bank Sync (another computer, or someone who paid before sign-in, found
+  through Stripe's email once the code proves it) skips paying: this computer gets its own key to
+  the account and carries on with what it was doing (connecting a bank).
+- Bank Connections › Account: "Signed in as …" with Sign Out (retires only this computer's key), or
+  "Not signed in" with Sign In… (the same steps, without paying).
+- Server: codes 6 digits, stored as SHA-256, 10 minutes, 5 tries, once; at most 5 an hour and 30 s
+  apart per email; same answer whether or not an account exists. Email from no-reply@checken.org via
+  Amazon SES (DKIM-verified domain, DMARC p=none), set up by the CDK stack.
+- Each computer keeps its own sync cursor; the server records which computer synced each bank and
+  never offers a bank another computer used in the last 60 days for removal.

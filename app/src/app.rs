@@ -860,7 +860,7 @@ impl eframe::App for App {
                         "You've reached the limit of 5 bank connections for Bank Sync. To add another, remove one you no longer use in Bank Connections.".into(),
                     );
                 }
-                "subscribe" | "subscribe-wait" | "settings-subscribed" | "settings-unused" | "settings-limit" => {
+                "subscribe" | "subscribe-code" | "subscribe-wait" | "settings-subscribed" | "settings-unused" | "settings-limit" => {
                     let mut b = crate::plaid::Billing {
                         enabled: true,
                         status: "none".into(),
@@ -881,13 +881,27 @@ impl eframe::App for App {
                         // Two made-up connections the server holds that this Checken doesn't use.
                         if what == "settings-unused" {
                             self.plaid.server_items = Some(vec![
-                                ("check-unused-1".into(), "Tartan Bank".into()),
-                                ("check-unused-2".into(), "First Platypus Bank".into()),
+                                ("check-unused-1".into(), "Tartan Bank".into(), false),
+                                ("check-unused-2".into(), "First Platypus Bank".into(), false),
+                                ("check-elsewhere".into(), "Chase".into(), true),
                             ]);
                         }
+                        if let Some(Ok(Some(billing))) = self.plaid.billing.as_mut() {
+                            billing.email = Some("you@example.com".into());
+                        }
                     } else {
-                        let checkout = (what == "subscribe-wait").then(|| "https://checkout.stripe.com/".to_string());
-                        self.plaid.subscribe = Some(plaid_ui::SubscribeDialog { billing: b, after: plaid_ui::After::Nothing, checkout });
+                        // "subscribe": the sign-in step (no email yet); "subscribe-code":
+                        // the code step; "subscribe-wait": signed in, waiting for Stripe.
+                        if what == "subscribe-wait" {
+                            b.email = Some("you@example.com".into());
+                        }
+                        let mut d = plaid_ui::SubscribeDialog::new(b, plaid_ui::After::Nothing);
+                        d.checkout = (what == "subscribe-wait").then(|| "https://checkout.stripe.com/".to_string());
+                        if what == "subscribe-code" {
+                            d.email = "you@example.com".into();
+                            d.code_sent = true;
+                        }
+                        self.plaid.subscribe = Some(d);
                     }
                 }
                 "refresh" => self.plaid_refresh(&ctx, None),

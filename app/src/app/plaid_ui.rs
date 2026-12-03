@@ -39,6 +39,23 @@ pub struct SubscribeDialog {
     pub after: After,
     /// Stripe's payment page is open in the browser; waiting for it.
     pub checkout: Option<String>,
+    /// Sign-in step: the email typed, the code typed, and whether a code went out.
+    pub email: String,
+    pub code: String,
+    pub code_sent: bool,
+    /// Opened from Bank Connections' "Sign In…": only signing in, no payment.
+    pub signin_only: bool,
+}
+
+impl SubscribeDialog {
+    pub fn new(billing: Billing, after: After) -> SubscribeDialog {
+        SubscribeDialog { billing, after, checkout: None, email: String::new(), code: String::new(), code_sent: false, signin_only: false }
+    }
+
+    /// Sign in first: the server charges and this Checken has no verified email.
+    fn needs_signin(&self) -> bool {
+        self.billing.enabled && self.billing.email.is_none()
+    }
 }
 
 pub enum Msg {
@@ -55,6 +72,13 @@ pub enum Msg {
     Pruned(String),
     /// This Checken holds the most bank connections allowed (the server's words).
     LimitReached(String),
+    /// A sign-in code was emailed.
+    SigninSent,
+    /// Signed in: this computer's new key (if the account already existed)
+    /// and the account's subscription as it now stands.
+    SignedIn { key: Option<String>, billing: Option<Billing> },
+    /// This computer signed out of Bank Sync.
+    SignedOut,
     /// Show Plaid Link (a page on 127.0.0.1) in Checken's own window.
     OpenLink(String),
     Connected { item_id: String, institution: String, accounts: Vec<BankAccount> },
@@ -98,7 +122,7 @@ pub struct PlaidUi {
     billing_rx: Option<Receiver<BillingCheck>>,
     /// The bank connections the server holds for this Checken (id, bank),
     /// read with the subscription; None until read (or if it couldn't be).
-    pub server_items: Option<Vec<(String, String)>>,
+    pub server_items: Option<Vec<(String, String, bool)>>,
     /// The person asked to remove the unused ones; waiting for "yes".
     prune_confirm: bool,
     /// "You've reached the limit of bank connections", while shown.
@@ -107,7 +131,7 @@ pub struct PlaidUi {
 
 /// What the Bank Connections window's background check found: the
 /// subscription, a newly issued key to keep, and the server's connections.
-type BillingCheck = (Result<Option<Billing>, String>, Option<String>, Option<Vec<(String, String)>>);
+type BillingCheck = (Result<Option<Billing>, String>, Option<String>, Option<Vec<(String, String, bool)>>);
 
 /// Before bank work: registers this Checken with the server if needed and
 /// checks its Bank Sync subscription. False means stop: the person has to
@@ -361,7 +385,7 @@ impl App {
                     self.dirty = true;
                 }
                 Msg::NeedSubscription(billing, after) => {
-                    self.plaid.subscribe = Some(SubscribeDialog { billing, after, checkout: None });
+                    self.plaid.subscribe = Some(SubscribeDialog::new(billing, after));
                 }
                 Msg::CheckoutOpened(url) => {
                     if let Some(d) = self.plaid.subscribe.as_mut() {
@@ -370,6 +394,52 @@ impl App {
                 }
                 Msg::LimitReached(text) => {
                     self.plaid.limit_alert = Some(text);
+                }
+                Msg::SigninSent => {
+                    if let Some(d) = self.plaid.subscribe.as_mut() {
+                        d.code_sent = true;
+                        d.code.clear();
+                    }
+                    self.status = "A sign-in code is on its way to your email.".into();
+                }
+                Msg::SignedIn { key, billing } => {
+                    if let Some(k) = key {
+                        self.ledger.plaid.subscriber_key = k;
+                        self.dirty = true;
+                    }
+                    // Read the Bank Connections window's state again.
+                    self.plaid.billing = None;
+                    self.plaid.server_items = None;
+                    let who = billing.as_ref().and_then(|b| b.email.clone()).unwrap_or_default();
+                    let ready = billing.as_ref().is_some_and(|b| !b.enabled || b.active);
+                    match self.plaid.subscribe.take() {
+                        // Already subscribed (say, on another computer): carry on.
+                        Some(d) if ready => {
+                            self.status = format!("Signed in as {who}. Bank Sync is on.");
+                            self.plaid.after = Some(d.after);
+                        }
+                        Some(d) if d.signin_only => {
+                            self.status = format!("Signed in as {who}. Subscribe when you connect a bank.");
+                        }
+                        // Not subscribed yet: on to paying, now that the email is known.
+                        Some(mut d) => {
+                            if let Some(b) = billing {
+                                d.billing = b;
+                            } else {
+                                d.billing.email = Some(who.clone());
+                            }
+                            self.plaid.subscribe = Some(d);
+                            self.status = format!("Signed in as {who}.");
+                        }
+                        None => self.status = format!("Signed in as {who}."),
+                    }
+                }
+                Msg::SignedOut => {
+                    self.ledger.plaid.subscriber_key.clear();
+                    self.dirty = true;
+                    self.plaid.billing = None;
+                    self.plaid.server_items = None;
+                    self.status = "Signed out of Bank Sync on this computer. Your subscription and banks stay for your other computers.".into();
                 }
                 Msg::Pruned(text) => {
                     self.status = text;
@@ -620,8 +690,13 @@ impl App {
         });
     }
 
-    /// The "Turn on Bank Sync" window.
+    /// The "Turn on Bank Sync" window: first sign in with an email (unless this
+    /// Checken already has), then pay. Signing in with an email that already
+    /// has Bank Sync (say, from another computer) skips paying.
     fn plaid_subscribe_dialog(&mut self, ctx: &egui::Context) {
+        if self.plaid.subscribe.as_ref().is_some_and(|d| d.needs_signin() && d.checkout.is_none()) {
+            return self.plaid_signin_step(ctx);
+        }
         let Some(d) = self.plaid.subscribe.as_ref() else { return };
         let price = d.billing.price_text();
         let banks_max = d.billing.connections_max;
@@ -710,6 +785,109 @@ impl App {
         }
     }
 
+    /// The sign-in step: email, then the 6-digit code that was emailed.
+    fn plaid_signin_step(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.plaid.subscribe.take() else { return };
+        let busy = self.plaid.busy.is_some();
+        let mut send = false;
+        let mut verify = false;
+        let mut close = false;
+        let width = 520.0;
+        let title = if d.signin_only { "Sign in to Bank Sync" } else { "Turn on Bank Sync" };
+        egui::Modal::new(egui::Id::unique("plaid_signin")).frame(dialog_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 20 }).show(ui, |ui| {
+                ui.set_width(width - 56.0);
+                ui.label(RichText::new(title).size(22.0).color(NAVY));
+                ui.add_space(8.0);
+                ui.label(
+                    "Bank Sync belongs to your email, so the same subscription and banks work on all your computers. \
+                     Already have it on another computer? Use the same email.",
+                );
+                ui.add_space(14.0);
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !d.code_sent {
+                    ui.label("Your email:");
+                    let r = ui.add(egui::TextEdit::singleline(&mut d.email).hint_text("you@example.com").desired_width(width - 56.0));
+                    if d.email.is_empty() && !r.has_focus() {
+                        r.request_focus();
+                    }
+                    send |= r.lost_focus() && enter;
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("We'll email you a 6-digit code. Nothing else is sent to this address except receipts for Bank Sync.").color(MUTED));
+                } else {
+                    ui.label(format!("Enter the 6-digit code sent to {}:", d.email.trim()));
+                    let r = ui.add(egui::TextEdit::singleline(&mut d.code).hint_text("123456").desired_width(140.0).font(egui::FontId::monospace(20.0)));
+                    if d.code.is_empty() && !r.has_focus() {
+                        r.request_focus();
+                    }
+                    d.code.retain(|c| c.is_ascii_digit());
+                    d.code.truncate(6);
+                    verify |= d.code.len() == 6 && (enter || r.changed());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("It works once, for 10 minutes. Not there? Check spam, or").color(MUTED));
+                        if ui.add_enabled(!busy, egui::Link::new("send a new code")).clicked() {
+                            send = true;
+                        }
+                        ui.label(RichText::new("·").color(MUTED));
+                        if ui.add_enabled(!busy, egui::Link::new("use another email")).clicked() {
+                            d.code_sent = false;
+                            d.code.clear();
+                        }
+                    });
+                }
+                if busy {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(self.plaid.busy.clone().unwrap_or_default()).color(MUTED));
+                    });
+                }
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let (label, ok) = if d.code_sent { ("Sign In", d.code.len() == 6) } else { ("Email Me a Code", d.email.contains('@') && d.email.contains('.')) };
+                    let b = egui::Button::new(RichText::new(label).size(15.0).color(Color32::WHITE))
+                        .fill(if ok { ACCENT } else { Color32::from_gray(170) })
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(160.0, 32.0))
+                        .corner_radius(6.0);
+                    if ui.add_enabled(ok && !busy, b).clicked() {
+                        if d.code_sent {
+                            verify = true;
+                        } else {
+                            send = true;
+                        }
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Not Now").size(15.0)).min_size(egui::vec2(96.0, 32.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            if !d.signin_only {
+                self.status = "Bank Sync isn't on, so no bank was connected. Everything else in Checken works as before.".into();
+            }
+            return;
+        }
+        let email = d.email.trim().to_string();
+        let code = d.code.clone();
+        self.plaid.subscribe = Some(d);
+        if busy {
+            return;
+        }
+        if verify {
+            self.plaid_signin_verify(ctx, email, code);
+        } else if send && email.contains('@') {
+            self.plaid_signin_start(ctx, email);
+        }
+    }
+
     /// Reads the subscription for the Bank Connections window, in the background.
     fn plaid_check_billing(&mut self, ctx: &egui::Context) {
         if self.plaid.billing_rx.is_some() || self.shot.is_some() {
@@ -726,10 +904,63 @@ impl App {
                 Ok((b, key)) => {
                     // The server's list of this Checken's connections (it
                     // answers only with an active subscription, or none needed).
-                    let items = plaid::server_items(&server).ok();
+                    let items = plaid::server_items_detailed(&server).ok();
                     tx.send((Ok(b), key, items))
                 }
                 Err(e) => tx.send((Err(e), None, None)),
+            };
+            wake.request_repaint();
+        });
+    }
+
+    /// Emails a sign-in code to the address in the subscribe/sign-in window.
+    fn plaid_signin_start(&mut self, ctx: &egui::Context, email: String) {
+        let server = self.ledger.plaid.endpoint();
+        let wake = ctx.clone();
+        self.plaid_job("Sending your sign-in code…", ctx, move |tx| {
+            let _ = match plaid::signin_start(&server, &email) {
+                Ok(()) => tx.send(Msg::SigninSent),
+                Err(e) => tx.send(Msg::Failed(plaid::strip_code(&e))),
+            };
+            wake.request_repaint();
+        });
+    }
+
+    /// Signs in with the emailed code, then reads the account's subscription:
+    /// an existing account (another computer's) carries straight on.
+    fn plaid_signin_verify(&mut self, ctx: &egui::Context, email: String, code: String) {
+        let mut server = self.ledger.plaid.endpoint();
+        let wake = ctx.clone();
+        self.plaid_job("Signing in…", ctx, move |tx| {
+            // This computer registers first if it hasn't yet, so a brand-new
+            // account can start from its key.
+            if let Ok((_, Some(k))) = plaid::check_access(&mut server) {
+                let _ = tx.send(Msg::Key(k));
+            }
+            match plaid::signin_verify(&server, &email, &code) {
+                Ok(key) => {
+                    if let Some(k) = &key {
+                        server.key = k.clone();
+                    }
+                    let billing = plaid::billing_status(&server).ok().flatten();
+                    let _ = tx.send(Msg::SignedIn { key, billing });
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Failed(plaid::strip_code(&e)));
+                }
+            }
+            wake.request_repaint();
+        });
+    }
+
+    /// Signs this computer out of Bank Sync.
+    fn plaid_sign_out(&mut self, ctx: &egui::Context) {
+        let server = self.ledger.plaid.endpoint();
+        let wake = ctx.clone();
+        self.plaid_job("Signing out of Bank Sync…", ctx, move |tx| {
+            let _ = match plaid::sign_out(&server) {
+                Ok(()) => tx.send(Msg::SignedOut),
+                Err(e) => tx.send(Msg::Failed(format!("Couldn't sign out: {}", plaid::strip_code(&e)))),
             };
             wake.request_repaint();
         });
@@ -963,14 +1194,13 @@ impl App {
         let billing = self.plaid.billing.clone();
         // Connections the server holds for this Checken that it doesn't use
         // (left from reconnecting a bank, or from the other Plaid environment).
-        let unused: Vec<(String, String)> = self
-            .plaid
-            .server_items
-            .iter()
-            .flatten()
-            .filter(|(id, _)| self.ledger.plaid.item(id).is_none())
-            .cloned()
-            .collect();
+        // Banks another computer on this subscription updated lately are in
+        // use there, so they're never offered for removal here.
+        let not_here = self.plaid.server_items.iter().flatten().filter(|(id, _, _)| self.ledger.plaid.item(id).is_none());
+        let elsewhere: Vec<String> = not_here.clone().filter(|(_, _, e)| *e).map(|(_, b, _)| b.clone()).collect();
+        let unused: Vec<(String, String)> = not_here.filter(|(_, _, e)| !*e).map(|(id, b, _)| (id.clone(), b.clone())).collect();
+        let mut sign_in = false;
+        let mut sign_out = false;
         let mut prune = false;
         let mut prune_ask = self.plaid.prune_confirm;
         let width = 620.0;
@@ -1082,9 +1312,57 @@ impl App {
                         }
                     });
                 }
+                if !elsewhere.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Used on your other computer: {}. Add them here with the button below to update them on this computer too.",
+                            elsewhere.join(", ")
+                        ))
+                        .color(MUTED),
+                    );
+                }
                 ui.add_space(10.0);
                 if ui.button("Add a bank already connected on the Plaid server").clicked() {
                     demo = true;
+                }
+
+                // The Bank Sync account: a verified email, the same on every computer.
+                if let Some(Ok(Some(b))) = &billing {
+                    if b.enabled {
+                        ui.add_space(14.0);
+                        ui.label(semibold("Account").size(14.0).color(NAVY));
+                        ui.add_space(4.0);
+                        let busy = self.plaid.busy.is_some();
+                        match &b.email {
+                            Some(email) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("Signed in as {email}."));
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("Sign Out"))
+                                        .on_hover_text("Stop using Bank Sync on this computer; your subscription and banks stay for your other computers")
+                                        .clicked()
+                                    {
+                                        sign_out = true;
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new("On another computer, sign in with the same email to use this subscription and these banks there too.").color(MUTED),
+                                );
+                            }
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.label("Not signed in.");
+                                    if ui.add_enabled(!busy, egui::Button::new("Sign In…")).clicked() {
+                                        sign_in = true;
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new("Sign in with your email to use Bank Sync with the same subscription and banks on all your computers.").color(MUTED),
+                                );
+                            }
+                        }
+                    }
                 }
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1103,6 +1381,20 @@ impl App {
             close = true;
         }
         self.plaid.prune_confirm = prune_ask && !close;
+        if sign_in {
+            // The sign-in steps of the subscribe window, without the payment.
+            let b = match &billing {
+                Some(Ok(Some(b))) => b.clone(),
+                _ => Billing { enabled: true, ..Default::default() },
+            };
+            let mut d = SubscribeDialog::new(b, After::Nothing);
+            d.signin_only = true;
+            self.plaid.subscribe = Some(d);
+            close = true;
+        }
+        if sign_out {
+            self.plaid_sign_out(ctx);
+        }
         if prune {
             self.plaid.prune_confirm = false;
             self.plaid_prune(ctx, unused);
@@ -1112,7 +1404,7 @@ impl App {
         }
         if subscribe {
             if let Some(Ok(Some(b))) = billing {
-                self.plaid.subscribe = Some(SubscribeDialog { billing: b, after: After::Nothing, checkout: None });
+                self.plaid.subscribe = Some(SubscribeDialog::new(b, After::Nothing));
             }
             close = true;
         }

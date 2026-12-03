@@ -327,6 +327,8 @@ pub struct Billing {
     pub connections_used: Option<u32>,
     /// The most it allows (None: no limit, or a server that doesn't say).
     pub connections_max: Option<u32>,
+    /// The verified email this Bank Sync account signs in with (None: not signed in).
+    pub email: Option<String>,
 }
 
 impl Billing {
@@ -396,6 +398,7 @@ fn parse_billing(v: &Value) -> Billing {
         interval: price.and_then(|p| p.get("interval")).and_then(Value::as_str).unwrap_or("month").to_string(),
         connections_used: v.get("bank_connections").and_then(|c| c.get("used")).and_then(Value::as_u64).map(|n| n as u32),
         connections_max: v.get("bank_connections").and_then(|c| c.get("max")).and_then(Value::as_u64).map(|n| n as u32),
+        email: v.get("email").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string),
     }
 }
 
@@ -526,6 +529,49 @@ pub fn server_items(server: &Endpoint) -> Result<Vec<(String, String)>, String> 
             Some((id, name))
         })
         .collect())
+}
+
+/// The same, with whether another computer on this subscription updated
+/// each bank lately (bank id, bank name, used elsewhere).
+pub fn server_items_detailed(server: &Endpoint) -> Result<Vec<(String, String, bool)>, String> {
+    let v = request(server, "GET", "/api/items", None)?;
+    let list = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(list
+        .iter()
+        .filter_map(|i| {
+            let id = i.get("item_id").and_then(Value::as_str)?.to_string();
+            let name = i.get("institution_name").and_then(Value::as_str).unwrap_or_default().to_string();
+            let elsewhere = i.get("used_elsewhere").and_then(Value::as_bool).unwrap_or(false);
+            Some((id, name, elsewhere))
+        })
+        .collect())
+}
+
+/// A server message without its trailing error code ("… (SIGNIN_CODE_INVALID)").
+pub fn strip_code(err: &str) -> String {
+    match err.rfind(" (") {
+        Some(i) if err.ends_with(')') && err[i + 2..err.len() - 1].chars().all(|c| c.is_ascii_uppercase() || c == '_') => err[..i].to_string(),
+        _ => err.to_string(),
+    }
+}
+
+/// Emails a 6-digit sign-in code to `email` (valid 10 minutes).
+pub fn signin_start(server: &Endpoint, email: &str) -> Result<(), String> {
+    request(server, "POST", "/api/account/start", Some(&json!({ "email": email.trim() }))).map(|_| ())
+}
+
+/// Signs in with the emailed code. Some(key): this computer's new key to that
+/// account (it already existed, say on another computer); None: this
+/// Checken's own key now belongs to the email.
+pub fn signin_verify(server: &Endpoint, email: &str, code: &str) -> Result<Option<String>, String> {
+    let v = request(server, "POST", "/api/account/verify", Some(&json!({ "email": email.trim(), "code": code.trim() })))?;
+    Ok(v.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()).map(str::to_string))
+}
+
+/// Signs this computer out of Bank Sync: its key stops working. The account,
+/// its subscription and its banks stay, for its other computers.
+pub fn sign_out(server: &Endpoint) -> Result<(), String> {
+    request(server, "POST", "/api/account/signout", Some(&json!({}))).map(|_| ())
 }
 
 /// Disconnects a bank at Plaid; the server forgets its key.
@@ -994,6 +1040,31 @@ mod tests {
         ep.key = "forgotten".into();
         let (_, again) = check_access(&mut ep).unwrap();
         assert!(again.is_some());
+        // Signing in by email (CHECKEN_TEST_SERVER_LOG: the server's log, where a
+        // server without an email sender prints the code): this copy links
+        // the email; a second copy signing in with it gets the same account.
+        if let Ok(log) = std::env::var("CHECKEN_TEST_SERVER_LOG") {
+            let code_for = |email: &str| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let text = std::fs::read_to_string(&log).unwrap();
+                let line = text.lines().rev().find(|l| l.contains(&format!("code for {email}:"))).unwrap().to_string();
+                line.split(": ").nth(1).unwrap()[..6].to_string()
+            };
+            let email = format!("t{}@example.com", std::process::id());
+            signin_start(&ep, &email).unwrap();
+            assert_eq!(signin_verify(&ep, &email, &code_for(&email)).unwrap(), None, "this copy keeps its key");
+            assert_eq!(billing_status(&ep).unwrap().unwrap().email.as_deref(), Some(email.as_str()));
+            let mut other = Endpoint { url: ep.url.clone(), key: String::new() };
+            check_access(&mut other).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(31)); // codes are at most one per 30 s
+            signin_start(&other, &email).unwrap();
+            let new_key = signin_verify(&other, &email, &code_for(&email)).unwrap().expect("a key to the existing account");
+            other.key = new_key;
+            assert_eq!(billing_status(&other).unwrap().unwrap().email.as_deref(), Some(email.as_str()));
+            assert!(signin_verify(&other, &email, "000000").unwrap_err().contains("SIGNIN_CODE_INVALID"));
+            sign_out(&other).unwrap();
+            assert!(billing_status(&other).unwrap_err().contains("CHECKEN_KEY_UNKNOWN"));
+        }
         // Bodies with quotes and backslashes reach the server intact.
         let err = exchange(&ep, "a\"b\\c").unwrap_err();
         assert!(err.contains("SUBSCRIPTION_REQUIRED"), "{err}");
