@@ -1,4 +1,4 @@
-/* Checken's website. No build step, no web fonts, no trackers. */
+/* Checken's website. No build step, no web fonts. Visits are measured with Google Tag Manager (index.html). */
 
 :root {
   --navy: #0f1b3d;

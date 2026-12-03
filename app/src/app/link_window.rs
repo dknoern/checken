@@ -8,15 +8,43 @@
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2::rc::Retained;
-    use objc2::runtime::ProtocolObject;
+    use objc2::runtime::{AnyObject, ProtocolObject};
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSResponder, NSScreen, NSView, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
     use objc2_web_kit::{WKNavigationAction, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures};
     use std::cell::RefCell;
 
     pub struct Popups {
         windows: RefCell<Vec<Retained<NSWindow>>>,
+    }
+
+    define_class!(
+        // The web view Plaid runs in. It takes the first click even while its
+        // window isn't the active one, so a button or field never needs a
+        // second click (by default the first click only activates the window).
+        #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "CheckenWebView"]
+        pub struct CheckenWebView;
+
+        impl CheckenWebView {
+            #[unsafe(method(acceptsFirstMouse:))]
+            fn accepts_first_mouse(&self, _event: *mut AnyObject) -> bool {
+                true
+            }
+        }
+    );
+
+    /// Makes `window` the active one with `view` taking the keyboard, and turns
+    /// on mouse-over events, so hovering and typing work straight away.
+    fn take_focus(mtm: MainThreadMarker, window: &NSWindow, view: &WKWebView) {
+        let app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        window.setAcceptsMouseMovedEvents(true);
+        window.makeKeyAndOrderFront(None);
+        window.makeFirstResponder(Some(view));
     }
 
     define_class!(
@@ -42,7 +70,7 @@ mod mac {
                 let mtm = self.mtm();
                 let (window, view) = make_window(mtm, configuration, "Sign in to your bank", 560.0, 760.0);
                 unsafe { view.setUIDelegate(Some(ProtocolObject::from_ref(self))) };
-                window.makeKeyAndOrderFront(None);
+                take_focus(mtm, &window, &view);
                 self.ivars().windows.borrow_mut().push(window);
                 Some(view)
             }
@@ -70,6 +98,20 @@ mod mac {
     }
 
     fn make_window(mtm: MainThreadMarker, config: &WKWebViewConfiguration, title: &str, w: f64, h: f64) -> (Retained<NSWindow>, Retained<WKWebView>) {
+        make_window_cropped(mtm, config, title, w, h, 0.0)
+    }
+
+    /// A window `w` × `h` showing a web view. With `crop`, the web view is that
+    /// much taller than the window and its bottom strip hangs below the edge,
+    /// out of sight (for the empty space under Plaid's sandbox banner).
+    fn make_window_cropped(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        title: &str,
+        w: f64,
+        h: f64,
+        crop: f64,
+    ) -> (Retained<NSWindow>, Retained<WKWebView>) {
         let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
         let window = unsafe {
@@ -77,8 +119,15 @@ mod mac {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
-        let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, config) };
-        window.setContentView(Some(&view));
+        // The window's own view holds the web view; AppKit counts y upwards
+        // from the bottom, so a negative y puts the web view's bottom below the edge.
+        let container = NSView::initWithFrame(NSView::alloc(mtm), rect);
+        let web_rect = NSRect::new(NSPoint::new(0.0, -crop), NSSize::new(w, h + crop));
+        let view: Retained<CheckenWebView> = unsafe { msg_send![CheckenWebView::alloc(mtm), initWithFrame: web_rect, configuration: config] };
+        let view: Retained<WKWebView> = Retained::into_super(view);
+        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        container.addSubview(&view);
+        window.setContentView(Some(&container));
         window.center();
         (window, view)
     }
@@ -98,7 +147,14 @@ mod mac {
         pub fn open(url: &str) -> Option<LinkWindow> {
             let mtm = MainThreadMarker::new()?;
             let config = unsafe { WKWebViewConfiguration::new(mtm) };
-            let (window, view) = make_window(mtm, &config, "Connect a Bank Account", 560.0, 720.0);
+            // Plaid's sandbox adds a dark banner (about 140 points) under its
+            // panel, so the sheet is taller there, and the empty space at the
+            // banner's foot is cropped off. Never taller than the screen.
+            let sandbox = url.contains("env=sandbox");
+            let (want, crop) = if sandbox { (840.0, 44.0) } else { (720.0, 0.0) };
+            let room = NSScreen::mainScreen(mtm).map(|s| s.visibleFrame().size.height - 40.0).unwrap_or(want);
+            let height = want.min(room).max(560.0);
+            let (window, view) = make_window_cropped(mtm, &config, "Connect a Bank Account", 560.0, height, crop);
             let delegate = LinkUiDelegate::new(mtm);
             unsafe { view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
             let nsurl = NSURL::URLWithString(&NSString::from_str(url))?;
@@ -106,10 +162,12 @@ mod mac {
             unsafe { view.loadRequest(&request) };
             let app = NSApplication::sharedApplication(mtm);
             let parent = app.mainWindow().or_else(|| app.keyWindow());
-            match &parent {
-                Some(p) => p.beginSheet_completionHandler(&window, None),
-                None => window.makeKeyAndOrderFront(None),
+            if let Some(p) = &parent {
+                p.beginSheet_completionHandler(&window, None);
             }
+            // Active straight away, with Plaid's page taking the keyboard and
+            // mouse-overs, so its buttons and fields answer the first click.
+            take_focus(mtm, &window, &view);
             Some(LinkWindow { window, parent, _view: view, delegate, closed: false })
         }
 

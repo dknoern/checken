@@ -3,7 +3,7 @@
 //! How it fits together (see MECHANICS.md, "Plaid"), following Plaid's
 //! Quickstart advice that access tokens stay on the server:
 //! - Checken talks only to its bank server (default
-//!   https://checken.tipslap.com; http://localhost:8000 when run locally). It never holds an access token or the Plaid keys;
+//!   https://api.checken.org; http://localhost:8000 when run locally). It never holds an access token or the Plaid keys;
 //!   it knows each bank connection by its item id.
 //! - Connecting: `POST /api/create_link_token` gives a link token, Plaid Link
 //!   runs in the browser (a small page Checken serves on this computer only),
@@ -36,7 +36,11 @@ use std::path::PathBuf;
 /// Checken's bank server (Plaid and Bank Sync), on AWS behind CloudFront.
 /// Developers running the server on their own computer set
 /// http://localhost:8000 in Bank Connections (or CHECKEN_PLAID_SERVER).
-pub const DEFAULT_SERVER: &str = "https://checken.tipslap.com";
+pub const DEFAULT_SERVER: &str = "https://api.checken.org";
+
+/// The same server's earlier, retired address; a copy of Checken that saved
+/// it moves to the new one (same server and data, so its key still works).
+const EARLIER_SERVER: &str = "https://checken.tipslap.com";
 
 /// One bank connection (a Plaid "item").
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -90,7 +94,7 @@ pub struct PlaidData {
 impl PlaidData {
     pub fn server(&self) -> String {
         let s = self.server_url.trim().trim_end_matches('/');
-        if s.is_empty() { DEFAULT_SERVER.into() } else { s.to_string() }
+        if s.is_empty() || s == EARLIER_SERVER { DEFAULT_SERVER.into() } else { s.to_string() }
     }
 
     /// The server and this copy of Checken's key with it, for requests.
@@ -318,9 +322,26 @@ pub struct Billing {
     pub amount_cents: i64,
     pub currency: String,
     pub interval: String,
+    /// Bank connections the server holds for this Checken (all of them,
+    /// used here or not), when the server says.
+    pub connections_used: Option<u32>,
+    /// The most it allows (None: no limit, or a server that doesn't say).
+    pub connections_max: Option<u32>,
 }
 
 impl Billing {
+    /// No room for another bank connection.
+    pub fn at_limit(&self) -> bool {
+        matches!((self.connections_used, self.connections_max), (Some(u), Some(m)) if u >= m)
+    }
+
+    /// "3 of 5 bank connections used", or None when there's no limit.
+    pub fn connections_text(&self) -> Option<String> {
+        let max = self.connections_max?;
+        let used = self.connections_used.unwrap_or(0);
+        Some(format!("{used} of {max} bank connection{} used", if max == 1 { "" } else { "s" }))
+    }
+
     /// "$2.00/month".
     pub fn price_text(&self) -> String {
         let amount = self.amount_cents as f64 / 100.0;
@@ -373,6 +394,8 @@ fn parse_billing(v: &Value) -> Billing {
         amount_cents: price.and_then(|p| p.get("amount")).and_then(Value::as_i64).unwrap_or(200),
         currency: price.and_then(|p| p.get("currency")).and_then(Value::as_str).unwrap_or("usd").to_string(),
         interval: price.and_then(|p| p.get("interval")).and_then(Value::as_str).unwrap_or("month").to_string(),
+        connections_used: v.get("bank_connections").and_then(|c| c.get("used")).and_then(Value::as_u64).map(|n| n as u32),
+        connections_max: v.get("bank_connections").and_then(|c| c.get("max")).and_then(Value::as_u64).map(|n| n as u32),
     }
 }
 
@@ -808,7 +831,10 @@ pub enum LinkOutcome {
 pub fn run_link(link_token: &str, open: &dyn Fn(&str), cancel: &std::sync::atomic::AtomicBool) -> Result<LinkOutcome, String> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let url = format!("http://127.0.0.1:{port}/");
+    // Tell the Link window when Plaid is in sandbox mode (its token says so),
+    // so the window makes room for Plaid's sandbox banner.
+    let sandbox = link_token.starts_with("link-sandbox-");
+    let url = format!("http://127.0.0.1:{port}/{}", if sandbox { "?env=sandbox" } else { "" });
     open(&url);
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let page = LINK_PAGE.replace("__LINK_TOKEN__", &link_token.replace('"', ""));
@@ -831,6 +857,7 @@ pub fn run_link(link_token: &str, open: &dyn Fn(&str), cancel: &std::sync::atomi
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
         let (method, path, body) = read_request(&mut stream);
+        let path = path.split('?').next().unwrap_or_default().to_string();
         let reply = |stream: &mut std::net::TcpStream, ctype: &str, text: &str| {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}", text.len());
         };

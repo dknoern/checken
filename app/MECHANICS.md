@@ -200,9 +200,11 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
 
 ## Bank server on AWS (quickstart node/infra, AWS CDK)
 
-Checken's default server is https://checken.tipslap.com (CloudFront with the *.tipslap.com
-certificate, Route 53 A/AAAA alias records in the tipslap.com zone; stack CheckenServer in us-west-2).
-A ledger with no server set uses it; Bank Connections can point at http://localhost:8000 instead.
+Checken's default server is https://api.checken.org: CloudFront with an ACM certificate (us-east-1)
+for api.checken.org and Route 53 A/AAAA alias records in the checken.org zone; stack CheckenServer in
+us-west-2. The earlier address, checken.tipslap.com, was retired (2026-12-02); a ledger that saved it
+is moved to the new address, where the same server and data answer, so its key keeps working. A
+ledger with no server set uses the default; Bank Connections can point at http://localhost:8000.
 A key from another server is unknown there, so Checken registers again automatically; banks
 connected on another server must be connected again.
 
@@ -230,3 +232,15 @@ the window and starts the same flow as File › Connect a Bank Account: the Bank
 check (and the Turn on Bank Sync window if needed), Plaid Link, then Connect accounts, where each
 bank account becomes a new Checken account by default (or goes into a matching one already here),
 and the first download sets its starting balance to the bank's.
+
+## Bank connection limit (Bank Sync)
+
+Plaid charges per connected bank (item), so the server caps how many one copy of Checken may hold:
+MAX_BANK_CONNECTIONS (default 5; 0 = no limit; on AWS `maxBankConnections` in infra/cdk.json).
+Every connection the server keeps for the subscriber counts, including ones Checken no longer uses.
+- The server refuses `create_link_token` (so Plaid's window never opens), `set_access_token` and
+  `items/import` with 403 BANK_CONNECTION_LIMIT once used ≥ max; reading and updating banks still work.
+- `GET /api/billing/status` reports `bank_connections: {used, max}`.
+- Checken: Bank Connections shows "3 of 5 bank connections used" (red at the limit, with what to do);
+  connecting at the limit shows "Bank connection limit reached" with Open Bank Connections, where
+  unused connections can be removed; the Turn on Bank Sync window says "Connect up to 5 banks".

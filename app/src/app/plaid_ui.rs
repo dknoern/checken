@@ -51,6 +51,10 @@ pub enum Msg {
     CheckoutOpened(String),
     /// Stripe confirmed the subscription.
     Subscribed,
+    /// Unused connections were removed (what happened, for the status line).
+    Pruned(String),
+    /// This Checken holds the most bank connections allowed (the server's words).
+    LimitReached(String),
     /// Show Plaid Link (a page on 127.0.0.1) in Checken's own window.
     OpenLink(String),
     Connected { item_id: String, institution: String, accounts: Vec<BankAccount> },
@@ -91,8 +95,19 @@ pub struct PlaidUi {
     billing_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The subscription as last read for the Bank Connections window.
     pub billing: Option<Result<Option<Billing>, String>>,
-    billing_rx: Option<Receiver<(Result<Option<Billing>, String>, Option<String>)>>,
+    billing_rx: Option<Receiver<BillingCheck>>,
+    /// The bank connections the server holds for this Checken (id, bank),
+    /// read with the subscription; None until read (or if it couldn't be).
+    pub server_items: Option<Vec<(String, String)>>,
+    /// The person asked to remove the unused ones; waiting for "yes".
+    prune_confirm: bool,
+    /// "You've reached the limit of bank connections", while shown.
+    pub limit_alert: Option<String>,
 }
+
+/// What the Bank Connections window's background check found: the
+/// subscription, a newly issued key to keep, and the server's connections.
+type BillingCheck = (Result<Option<Billing>, String>, Option<String>, Option<Vec<(String, String)>>);
 
 /// Before bank work: registers this Checken with the server if needed and
 /// checks its Bank Sync subscription. False means stop: the person has to
@@ -155,8 +170,14 @@ impl App {
             if !gate(&mut server, After::Connect(target), &say) {
                 return;
             }
+            // The server refuses a link token when this Checken already holds
+            // the most bank connections Bank Sync allows: say so plainly,
+            // before Plaid's window opens.
             let link_token = match plaid::create_link_token(&server) {
                 Ok(t) => t,
+                Err(e) if e.contains("BANK_CONNECTION_LIMIT") => {
+                    return say(Msg::LimitReached(e.replace(" (BANK_CONNECTION_LIMIT)", "")));
+                }
                 Err(e) => return say(Msg::Failed(plaid::explain(&server, &e))),
             };
             // Link shows in Checken's own window (opened on the main thread).
@@ -288,13 +309,14 @@ impl App {
             self.plaid.link_window = None;
         }
         if let Some(rx) = &self.plaid.billing_rx {
-            if let Ok((status, key)) = rx.try_recv() {
+            if let Ok((status, key, items)) = rx.try_recv() {
                 self.plaid.billing_rx = None;
                 if let Some(k) = key {
                     self.ledger.plaid.subscriber_key = k;
                     self.dirty = true;
                 }
                 self.plaid.billing = Some(status);
+                self.plaid.server_items = items;
             }
         }
         let Some(rx) = &self.plaid.rx else { return };
@@ -345,6 +367,16 @@ impl App {
                     if let Some(d) = self.plaid.subscribe.as_mut() {
                         d.checkout = Some(url);
                     }
+                }
+                Msg::LimitReached(text) => {
+                    self.plaid.limit_alert = Some(text);
+                }
+                Msg::Pruned(text) => {
+                    self.status = text;
+                    // Read the subscription and the server's list again.
+                    self.plaid.billing = None;
+                    self.plaid.server_items = None;
+                    self.plaid.prune_confirm = false;
                 }
                 Msg::Subscribed => {
                     let after = self.plaid.subscribe.take().map(|d| d.after).unwrap_or(After::Nothing);
@@ -496,6 +528,56 @@ impl App {
         self.plaid_connect_dialog(ctx);
         self.plaid_settings_dialog(ctx);
         self.plaid_subscribe_dialog(ctx);
+        self.plaid_limit_dialog(ctx);
+    }
+
+    /// "Bank connection limit reached": shown instead of Plaid's window when
+    /// this Checken already holds the most bank connections Bank Sync allows.
+    fn plaid_limit_dialog(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.plaid.limit_alert.clone() else { return };
+        let mut close = false;
+        let mut manage = false;
+        let width = 500.0;
+        egui::Modal::new(egui::Id::unique("plaid_limit")).frame(dialog_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_width(width - 52.0);
+                ui.label(RichText::new("Bank connection limit reached").size(22.0).color(NAVY));
+                ui.add_space(10.0);
+                ui.label(&text);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Every bank you connect costs the Bank Sync service money at Plaid, so each subscription includes a set number. Connections left over from reconnecting a bank count too, and Bank Connections can remove them.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let b = egui::Button::new(RichText::new("Open Bank Connections").size(15.0).color(Color32::WHITE))
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(180.0, 30.0))
+                        .corner_radius(6.0);
+                    if ui.add(b).clicked() {
+                        manage = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("OK").size(15.0)).min_size(egui::vec2(80.0, 30.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+            close = true;
+        }
+        if manage {
+            self.plaid.limit_alert = None;
+            self.plaid_open_settings();
+        } else if close {
+            self.plaid.limit_alert = None;
+        }
     }
 
     /// Opens Stripe's payment page in the browser and waits (up to 30
@@ -542,6 +624,7 @@ impl App {
     fn plaid_subscribe_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = self.plaid.subscribe.as_ref() else { return };
         let price = d.billing.price_text();
+        let banks_max = d.billing.connections_max;
         let waiting = d.checkout.clone();
         let lapsed = !matches!(d.billing.status.as_str(), "" | "none");
         let mut subscribe = false;
@@ -564,11 +647,11 @@ impl App {
                      Bank Sync covers that for {price}."
                 ));
                 ui.add_space(10.0);
-                for line in [
-                    "Connect as many banks and cards as you like",
-                    "New transactions with one click (⟳ or ⌘R)",
-                    "Cancel anytime from Bank Connections",
-                ] {
+                let banks_line = match banks_max {
+                    Some(m) => format!("Connect up to {m} bank{} and card issuers", if m == 1 { "" } else { "s" }),
+                    None => "Connect as many banks and cards as you like".to_string(),
+                };
+                for line in [banks_line.as_str(), "New transactions with one click (⟳ or ⌘R)", "Cancel anytime from Bank Connections"] {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("✓").color(GREEN).strong());
                         ui.label(line);
@@ -640,9 +723,50 @@ impl App {
         std::thread::spawn(move || {
             let result = plaid::check_access(&mut server).and_then(|(_, key)| plaid::billing_status(&server).map(|b| (b, key)));
             let _ = match result {
-                Ok((b, key)) => tx.send((Ok(b), key)),
-                Err(e) => tx.send((Err(e), None)),
+                Ok((b, key)) => {
+                    // The server's list of this Checken's connections (it
+                    // answers only with an active subscription, or none needed).
+                    let items = plaid::server_items(&server).ok();
+                    tx.send((Ok(b), key, items))
+                }
+                Err(e) => tx.send((Err(e), None, None)),
             };
+            wake.request_repaint();
+        });
+    }
+
+    /// Disconnects, at Plaid and on the server, the bank connections the
+    /// server holds for this Checken that it doesn't use, then reads the
+    /// Bank Connections window's state again.
+    fn plaid_prune(&mut self, ctx: &egui::Context, unused: Vec<(String, String)>) {
+        let server = self.ledger.plaid.endpoint();
+        let wake = ctx.clone();
+        let n = unused.len();
+        self.plaid_job(&format!("Removing {n} unused bank connection{}…", if n == 1 { "" } else { "s" }), ctx, move |tx| {
+            let mut removed = Vec::new();
+            let mut kept = Vec::new();
+            for (id, bank) in unused {
+                let bank = if bank.is_empty() { "a bank".to_string() } else { bank };
+                match plaid::remove_item(&server, &id) {
+                    Ok(()) => removed.push(bank),
+                    Err(e) => kept.push(format!("{bank} ({e})")),
+                }
+            }
+            let mut msg = if removed.is_empty() {
+                String::new()
+            } else {
+                format!("Removed {} unused bank connection{}: {}.", removed.len(), if removed.len() == 1 { "" } else { "s" }, removed.join(", "))
+            };
+            if !kept.is_empty() {
+                if !msg.is_empty() {
+                    msg.push(' ');
+                }
+                msg.push_str(&format!(
+                    "Couldn't remove {}. A connection made while the server used the other Plaid environment (sandbox or production) can only be removed from that one.",
+                    kept.join("; ")
+                ));
+            }
+            let _ = tx.send(Msg::Pruned(msg));
             wake.request_repaint();
         });
     }
@@ -837,6 +961,18 @@ impl App {
             self.plaid_check_billing(ctx);
         }
         let billing = self.plaid.billing.clone();
+        // Connections the server holds for this Checken that it doesn't use
+        // (left from reconnecting a bank, or from the other Plaid environment).
+        let unused: Vec<(String, String)> = self
+            .plaid
+            .server_items
+            .iter()
+            .flatten()
+            .filter(|(id, _)| self.ledger.plaid.item(id).is_none())
+            .cloned()
+            .collect();
+        let mut prune = false;
+        let mut prune_ask = self.plaid.prune_confirm;
         let width = 620.0;
         let conns: Vec<(String, String, Option<String>, Option<String>, usize)> = self
             .ledger
@@ -880,6 +1016,13 @@ impl App {
                     }
                     Some(Ok(Some(b))) => {
                         ui.label(b.summary());
+                        if let Some(t) = b.connections_text() {
+                            if b.at_limit() {
+                                ui.label(RichText::new(format!("{t}: that's the most Bank Sync allows. Remove one you no longer use to add another.")).color(RED));
+                            } else {
+                                ui.label(RichText::new(format!("{t}.")).color(MUTED));
+                            }
+                        }
                         ui.horizontal(|ui| {
                             if b.can_manage && ui.button("Manage Subscription…").on_hover_text("Change your card, see receipts or cancel, with Stripe in your browser").clicked() {
                                 manage = true;
@@ -903,6 +1046,42 @@ impl App {
                         ui.label(RichText::new(format!("Last update failed: {e}")).color(RED));
                     }
                 }
+                if !unused.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(semibold("Unused connections on the server").size(14.0).color(NAVY));
+                    ui.add_space(4.0);
+                    let names: Vec<&str> = unused.iter().map(|(_, b)| if b.is_empty() { "(a bank)" } else { b.as_str() }).collect();
+                    ui.label(format!(
+                        "The server holds {} bank connection{} for this Checken that it doesn't use: {}.",
+                        unused.len(),
+                        if unused.len() == 1 { "" } else { "s" },
+                        names.join(", ")
+                    ));
+                    ui.label(
+                        RichText::new(
+                            "They're left from connecting a bank again, or from the other Plaid environment. Plaid still counts them as connected (in production it charges for each). Removing them disconnects them at Plaid; your accounts and transactions here aren't touched.",
+                        )
+                        .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let busy = self.plaid.busy.is_some();
+                        if !prune_ask {
+                            if ui.add_enabled(!busy, egui::Button::new("Remove Unused Connections…")).clicked() {
+                                prune_ask = true;
+                            }
+                        } else {
+                            let yes = egui::Button::new(RichText::new(format!("Remove {} at Plaid", unused.len())).color(Color32::WHITE)).fill(RED).stroke(Stroke::NONE);
+                            if ui.add_enabled(!busy, yes).clicked() {
+                                prune = true;
+                            }
+                            if ui.button("Keep Them").clicked() {
+                                prune_ask = false;
+                            }
+                            ui.label(RichText::new("This can't be undone; connecting one again means signing in to the bank again.").color(MUTED));
+                        }
+                    });
+                }
                 ui.add_space(10.0);
                 if ui.button("Add a bank already connected on the Plaid server").clicked() {
                     demo = true;
@@ -922,6 +1101,11 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
+        }
+        self.plaid.prune_confirm = prune_ask && !close;
+        if prune {
+            self.plaid.prune_confirm = false;
+            self.plaid_prune(ctx, unused);
         }
         if manage {
             self.plaid_manage_subscription(ctx);

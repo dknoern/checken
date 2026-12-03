@@ -160,6 +160,52 @@ pub fn circle_button_badge(ui: &mut egui::Ui, icon: Icon, tip: &str, badge: bool
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
 
+/// The round "Update bank accounts" button. While `spinning` (bank work is
+/// going on) its two arrows turn, as Quicken's do while it downloads.
+pub fn refresh_button(ui: &mut egui::Ui, tip: &str, spinning: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+    let fill = if resp.hovered() { Color32::from_gray(232) } else { Color32::WHITE };
+    let angle = if spinning {
+        // One full turn every 1.2 seconds, smoothly.
+        let t = ui.input(|i| i.time);
+        ui.ctx().request_repaint();
+        (t / 1.2).fract() as f32 * std::f32::consts::TAU
+    } else {
+        0.0
+    };
+    let p = ui.painter();
+    p.circle(rect.center(), 15.0, fill, Stroke::new(1.0, Color32::from_gray(205)));
+    draw_refresh(p, rect.center(), 8.4, angle, ACCENT);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+/// Two arcs going clockwise round a circle of radius `r`, each ending in a
+/// small filled arrowhead that follows the circle, turned by `angle`.
+fn draw_refresh(p: &egui::Painter, c: egui::Pos2, r: f32, angle: f32, col: Color32) {
+    use std::f32::consts::PI;
+    let stroke = Stroke::new(r * 0.2, col);
+    let gap = 0.42; // the opening before each arc starts (radians)
+    let head_len = r * 0.52; // arrowhead length, along the circle
+    let head_half = r * 0.3; // half its width, across the circle
+    let head_arc = head_len / r; // the angle the head covers
+    let on = |a: f32, rad: f32| egui::pos2(c.x + a.cos() * rad, c.y + a.sin() * rad);
+    for k in 0..2 {
+        // Screen y points down, so a growing angle turns clockwise. The first
+        // arc runs over the top from the left; the second under the bottom.
+        let start = angle + PI + k as f32 * PI + gap;
+        let end = angle + 2.0 * PI + k as f32 * PI - head_arc;
+        let n = 18;
+        let pts: Vec<egui::Pos2> = (0..=n).map(|i| on(start + (end - start) * i as f32 / n as f32, r)).collect();
+        p.add(egui::Shape::line(pts, stroke));
+        // The arrowhead: its base across the end of the arc, its tip further on
+        // along the circle, so it lines up with the arc.
+        let tip = on(end + head_arc, r);
+        let base_in = on(end, r - head_half);
+        let base_out = on(end, r + head_half);
+        p.add(egui::Shape::convex_polygon(vec![base_out, tip, base_in], col, Stroke::NONE));
+    }
+}
+
 /// A borderless grey icon button, like the sidebar toggle.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), Sense::click());
@@ -186,7 +232,6 @@ pub enum Icon {
     Duplicate,
     Print,
     Split,
-    Refresh,
 }
 
 /// Draws one of the app's line icons, for screens that place their own.
@@ -266,27 +311,6 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, s: f32, col: Color32)
         Icon::Dollar => {
             p.text(c, Align2::CENTER_CENTER, "$", FontId::proportional(s * 2.7), col);
         }
-        Icon::Refresh => {
-            // Two arcs chasing each other, with arrowheads, as Quicken's update button.
-            for (start, tip_dir) in [(-0.35f32, 1.0f32), (std::f32::consts::PI - 0.35, -1.0)] {
-                let n = 12;
-                let pts: Vec<egui::Pos2> = (0..=n)
-                    .map(|k| {
-                        let a = start + k as f32 / n as f32 * 2.3;
-                        pt(a.cos() * 1.05, a.sin() * 1.05)
-                    })
-                    .collect();
-                p.add(egui::Shape::line(pts.clone(), st));
-                let end = *pts.last().unwrap();
-                let a = start + 2.3;
-                // Arrowhead along the arc's direction at its end.
-                let dir = egui::vec2(-a.sin(), a.cos()) * s * 0.55;
-                let normal = egui::vec2(a.cos(), a.sin()) * s * 0.45;
-                let _ = tip_dir;
-                p.line_segment([end, end - dir + normal], st);
-                p.line_segment([end, end - dir - normal], st);
-            }
-        }
         Icon::Sidebar => {
             // A window outline with a narrow pane on its left.
             p.rect_stroke(egui::Rect::from_min_max(pt(-1.3, -1.0), pt(1.3, 1.0)), 2.5, st, StrokeKind::Middle);
@@ -339,10 +363,11 @@ pub fn toolbar_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool,
 pub fn account_row(ui: &mut egui::Ui, name: &str, bal: Option<f64>, dot: Option<Color32>, selected: bool, bold: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if bold { 25.0 } else { 21.0 }), Sense::click());
     let p = ui.painter().clone();
+    // Darker shades of the sidebar's blue-grey.
     if selected {
-        p.rect_filled(rect, 5.0, Color32::from_gray(218));
+        p.rect_filled(rect, 5.0, Color32::from_rgb(0xd6, 0xdb, 0xe2));
     } else if resp.hovered() {
-        p.rect_filled(rect, 5.0, Color32::from_gray(228));
+        p.rect_filled(rect, 5.0, Color32::from_rgb(0xe0, 0xe4, 0xea));
     }
     if let Some(d) = dot {
         p.circle_filled(egui::pos2(rect.left() + 15.0, rect.center().y), 4.0, d);

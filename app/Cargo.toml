@@ -25,5 +25,5 @@ winit = { version = "0.30", default-features = false }
 muda = "0.21.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest", "NSGeometry", "NSObject"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSView", "NSApplication", "NSGraphics", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSResponder", "NSView", "NSApplication", "NSGraphics", "NSRunningApplication", "NSScreen"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessageHandler", "WKScriptMessage", "WKNavigationDelegate", "WKNavigation", "WKFrameInfo", "WKUIDelegate", "WKWindowFeatures", "WKNavigationAction", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }

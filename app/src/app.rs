@@ -2,6 +2,7 @@
 
 mod accounts;
 mod budget;
+mod categories;
 mod entry;
 mod filemenu;
 mod home;
@@ -31,7 +32,8 @@ pub const GREEN: Color32 = Color32::from_rgb(0x2f, 0x9a, 0x3a);
 pub const CLEAR_GREEN: Color32 = Color32::from_rgb(0x5c, 0xb5, 0x47);
 pub const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x2e);
 pub const DOT_BLUE: Color32 = Color32::from_rgb(0x3d, 0x9b, 0xe9);
-pub const SIDEBAR: Color32 = Color32::from_rgb(0xee, 0xee, 0xee);
+/// The sidebar's cool blue-grey, as in Quicken's.
+pub const SIDEBAR: Color32 = Color32::from_rgb(0xea, 0xed, 0xf1);
 pub const BAND: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf3);
 pub const MUTED: Color32 = Color32::from_rgb(0x70, 0x70, 0x74);
 pub const LINE: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xdd);
@@ -73,13 +75,12 @@ struct App {
     budget_month: NaiveDate,
     budget_buf: BTreeMap<String, String>,
     budget_buf_month: Option<NaiveDate>,
-    new_cat: String,
-    new_cat_kind: CatKind,
-    /// The category a new one is added under (a subcategory), if any.
-    new_cat_parent: Option<String>,
     /// Categories whose subcategories are folded away (Categories and Budgets).
     cat_collapsed: BTreeSet<String>,
-    cat_rename: Option<(String, String)>,
+    /// The row selected on the Categories screen.
+    cat_selected: Option<String>,
+    /// The New / Edit Category window, while open.
+    cat_dialog: Option<categories::CatDialog>,
     /// The kind and date range of the report being viewed.
     report: ReportKind,
     period: Period,
@@ -171,11 +172,9 @@ impl App {
             budget_month: first_of_month(today()),
             budget_buf: BTreeMap::new(),
             budget_buf_month: None,
-            new_cat: String::new(),
-            new_cat_kind: CatKind::Expense,
-            new_cat_parent: None,
             cat_collapsed: BTreeSet::new(),
-            cat_rename: None,
+            cat_selected: None,
+            cat_dialog: None,
             report: ReportKind::BudgetVsActual,
             period: Period::ThisMonth,
             report_folder,
@@ -223,6 +222,14 @@ impl App {
         // CHECKEN_DELETE_ACCOUNT=<name> opens the Delete… confirmation for that account at start.
         if let Ok(name) = std::env::var("CHECKEN_DELETE_ACCOUNT") {
             app.pending_delete_account = app.ledger.accounts.iter().find(|a| a.name == name).map(|a| a.id);
+        }
+        // CHECKEN_CATEGORY=<name> selects that category on the Categories screen;
+        // CHECKEN_CATEGORY_DIALOG=edit|new|sub opens its window (for checks).
+        if let Ok(name) = std::env::var("CHECKEN_CATEGORY") {
+            app.cat_selected = Some(name);
+        }
+        if let Ok(which) = std::env::var("CHECKEN_CATEGORY_DIALOG") {
+            app.open_category_dialog(&which);
         }
         // CHECKEN_PURGE=1 opens the Purge All Data confirmation at start (for checks).
         if std::env::var("CHECKEN_PURGE").as_deref() == Ok("1") {
@@ -480,10 +487,14 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         self.sidebar_header(ui, |app, ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add_space(24.0);
+            // The three round buttons sit centred across the sidebar, as in
+            // Quicken (three 32-point buttons and two 8-point gaps).
+            let buttons_w = 3.0 * 32.0 + 2.0 * 8.0;
+            ui.add_space(((ui.available_width() - buttons_w) / 2.0).max(0.0) - ui.spacing().item_spacing.x);
             // Update every bank-connected account, as Quicken's ⟳ button does.
             let tip = if app.plaid.busy.is_some() { "Updating from the bank…" } else { "Update bank accounts" };
-            if circle_button(ui, Icon::Refresh, tip).clicked() {
+            // Its arrows turn while Checken is busy with the bank.
+            if refresh_button(ui, tip, app.plaid.busy.is_some()).clicked() {
                 let ctx = ui.ctx().clone();
                 app.plaid_refresh(&ctx, None);
             }
@@ -507,7 +518,27 @@ impl App {
         let mut toggle_group: Option<String> = None;
         let mut goscope: Option<Scope> = None;
         let on_register = self.view == View::Register;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // As in Quicken, the scroll bar gets its own lane at the right (the
+        // amounts move left to make room for it) and a slim grey handle,
+        // instead of floating over the balances.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            bar_width: 7.0,
+            bar_inner_margin: 6.0,
+            bar_outer_margin: 1.0,
+            handle_min_length: 28.0,
+            ..egui::style::ScrollStyle::solid()
+        };
+        {
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.bg_fill = Color32::from_rgb(0xb4, 0xba, 0xc4);
+            w.hovered.bg_fill = Color32::from_rgb(0x9a, 0xa1, 0xad);
+            w.active.bg_fill = Color32::from_rgb(0x84, 0x8c, 0x99);
+        }
+        ui.visuals_mut().extreme_bg_color = SIDEBAR;
+        // The Total stays put at the bottom, as in Quicken; the accounts
+        // scroll in the space above it.
+        const TOTAL_H: f32 = 40.0;
+        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).max_height((ui.available_height() - TOTAL_H).max(60.0)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             let all_selected = on_register && self.acct_filter.is_none() && self.scope.is_none();
             if account_row(ui, "All Transactions", None, None, all_selected, true).clicked() {
@@ -597,18 +628,6 @@ impl App {
                 }
                 ui.add_space(8.0);
             }
-            ui.add_space(2.0);
-            ui.separator();
-            let nw = self.ledger.net_worth_at(None);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.label(semibold("Total").size(14.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    ui.label(semibold(money_whole(nw)).size(14.0).color(amount_color(nw)));
-                });
-            });
-            ui.separator();
             let closed: Vec<&Account> = self.ledger.accounts.iter().filter(|a| a.closed).collect();
             if !closed.is_empty() {
                 let r = ui.horizontal(|ui| {
@@ -645,6 +664,25 @@ impl App {
                     }
                 }
             }
+            ui.add_space(6.0);
+        });
+        // The pinned Total, under a line across the sidebar.
+        let line = ui.cursor().top() + 3.0;
+        let full = ui.max_rect().expand2(egui::vec2(8.0, 0.0)).x_range();
+        ui.painter().hline(full, line, Stroke::new(1.0, Color32::from_rgb(0xcf, 0xd4, 0xdb)));
+        ui.add_space(8.0);
+        let nw = self.ledger.net_worth_at(None);
+        ui.horizontal(|ui| {
+            ui.set_height(26.0);
+            ui.add_space(14.0);
+            ui.label(semibold("Total").size(14.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Line up with the balances: left of the scroll bar's lane
+                // (7 + 6 + 1 points) when the list scrolls, at the edge when it doesn't.
+                let lane = if scrolled.content_size.y > scrolled.inner_rect.height() + 0.5 { 14.0 } else { 0.0 };
+                ui.add_space(6.0 + lane);
+                ui.label(semibold(money_whole(nw)).size(14.0).color(amount_color(nw)));
+            });
         });
         if let Some(g) = toggle_group {
             if !self.collapsed.remove(&g) {
@@ -770,10 +808,11 @@ fn heading_row(ui: &mut egui::Ui, name: &str, total: Option<f64>, open: Option<b
     });
     let on_chev = chev.as_ref().is_some_and(|c| c.hovered());
     let p = ui.painter().clone();
+    // Selected and hovered rows: darker shades of the sidebar's blue-grey.
     if selected {
-        p.rect_filled(rect, 5.0, Color32::from_gray(218));
+        p.rect_filled(rect, 5.0, Color32::from_rgb(0xd6, 0xdb, 0xe2));
     } else if resp.hovered() && !on_chev {
-        p.rect_filled(rect, 5.0, Color32::from_gray(228));
+        p.rect_filled(rect, 5.0, Color32::from_rgb(0xe0, 0xe4, 0xea));
     }
     if let Some(o) = open {
         chevron(ui, egui::pos2(rect.left() + 7.0, rect.center().y), o);
@@ -812,8 +851,16 @@ impl eframe::App for App {
                     self.plaid_connect_from_server(&ctx);
                 }
                 "settings" => self.plaid_open_settings(),
+                // Shows the update button turning, as during a download (for checks).
+                "spinning" => self.plaid.busy = Some("Updating from the bank…".into()),
                 // The Bank Sync windows, with a made-up subscription (for checks and screenshots).
-                "subscribe" | "subscribe-wait" | "settings-subscribed" => {
+                // The window shown when the bank connection limit is reached.
+                "limit" => {
+                    self.plaid.limit_alert = Some(
+                        "You've reached the limit of 5 bank connections for Bank Sync. To add another, remove one you no longer use in Bank Connections.".into(),
+                    );
+                }
+                "subscribe" | "subscribe-wait" | "settings-subscribed" | "settings-unused" | "settings-limit" => {
                     let mut b = crate::plaid::Billing {
                         enabled: true,
                         status: "none".into(),
@@ -822,13 +869,22 @@ impl eframe::App for App {
                         interval: "month".into(),
                         ..Default::default()
                     };
-                    if what == "settings-subscribed" {
+                    if what.starts_with("settings-") {
                         b.active = true;
                         b.status = "active".into();
                         b.can_manage = true;
                         b.period_end = chrono::Local::now().checked_add_months(chrono::Months::new(1)).map(|t| t.timestamp());
+                        b.connections_max = Some(5);
+                        b.connections_used = Some(if what == "settings-limit" { 5 } else { 3 });
                         self.plaid_open_settings();
                         self.plaid.billing = Some(Ok(Some(b)));
+                        // Two made-up connections the server holds that this Checken doesn't use.
+                        if what == "settings-unused" {
+                            self.plaid.server_items = Some(vec![
+                                ("check-unused-1".into(), "Tartan Bank".into()),
+                                ("check-unused-2".into(), "First Platypus Bank".into()),
+                            ]);
+                        }
                     } else {
                         let checkout = (what == "subscribe-wait").then(|| "https://checkout.stripe.com/".to_string());
                         self.plaid.subscribe = Some(plaid_ui::SubscribeDialog { billing: b, after: plaid_ui::After::Nothing, checkout });
@@ -886,6 +942,7 @@ impl eframe::App for App {
         self.restore_dialog(&ctx);
         self.purge_dialog(&ctx);
         self.plaid_dialogs(&ctx);
+        self.category_dialog(&ctx);
         self.import_dialog(&ctx);
         self.dedupe_dialog(&ctx);
         self.delete_account_dialog(&ctx);
