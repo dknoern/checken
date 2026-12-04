@@ -122,20 +122,29 @@ pub struct PlaidUi {
     billing_rx: Option<Receiver<BillingCheck>>,
     /// The bank connections the server holds for this Checken (id, bank),
     /// read with the subscription; None until read (or if it couldn't be).
-    pub server_items: Option<Vec<(String, String, bool)>>,
+    pub server_items: Option<Vec<plaid::ServerItem>>,
     /// The person asked to remove the unused ones; waiting for "yes".
     prune_confirm: bool,
+    /// What the last "Remove Unused Connections" did, shown in the window
+    /// (true when something couldn't be removed).
+    pub prune_note: Option<(String, bool)>,
     /// "You've reached the limit of bank connections", while shown.
     pub limit_alert: Option<String>,
 }
 
 /// What the Bank Connections window's background check found: the
 /// subscription, a newly issued key to keep, and the server's connections.
-type BillingCheck = (Result<Option<Billing>, String>, Option<String>, Option<Vec<(String, String, bool)>>);
+type BillingCheck = (Result<Option<Billing>, String>, Option<String>, Option<Vec<plaid::ServerItem>>);
 
 /// Before bank work: registers this Checken with the server if needed and
 /// checks its Bank Sync subscription. False means stop: the person has to
 /// subscribe first (the window for that opens) or the server had a problem.
+/// The server (or Plaid) said this connection belongs to the other Plaid
+/// environment (sandbox or production).
+fn is_other_environment(error: &str) -> bool {
+    error.contains("ITEM_OTHER_ENVIRONMENT") || error.contains("wrong Plaid environment") || error.contains("other Plaid environment")
+}
+
 fn gate(server: &mut Endpoint, after: After, say: &dyn Fn(Msg)) -> bool {
     match plaid::check_access(server) {
         Err(e) => {
@@ -244,17 +253,33 @@ impl App {
                 return;
             }
             let _ = plaid::hand_over_legacy_tokens(&server, &known);
-            let items = match plaid::server_items(&server) {
+            let items = match plaid::server_items_detailed(&server) {
                 Ok(v) => v,
                 Err(e) => return say(Msg::Failed(plaid::explain(&server, &e))),
             };
-            let Some((item_id, _)) = items.into_iter().find(|(id, _)| !known.contains(id)) else {
-                return say(Msg::Failed("Every bank on the Plaid server is already connected to Checken. To add another, use Connect a Bank Account.".into()));
-            };
-            match plaid::accounts(&server, &item_id) {
-                Ok((accounts, name)) => say(Msg::Connected { item_id, institution: name, accounts }),
-                Err(e) => say(Msg::Failed(e)),
+            // Banks this Checken doesn't have yet, ones in use on another
+            // computer first. Connections from the other Plaid environment
+            // can't be read by this server, so they're never offered.
+            let mut candidates: Vec<plaid::ServerItem> =
+                items.into_iter().filter(|i| !known.contains(&i.id) && i.other_environment.is_none()).collect();
+            candidates.sort_by_key(|i| !i.elsewhere);
+            let mut skipped: Vec<String> = Vec::new();
+            for item in candidates {
+                match plaid::accounts(&server, &item.id) {
+                    Ok((accounts, name)) => return say(Msg::Connected { item_id: item.id, institution: name, accounts }),
+                    // Not tagged yet: the server notes it now; try the next one.
+                    Err(e) if is_other_environment(&e) => skipped.push(if item.bank.is_empty() { "a bank".into() } else { item.bank }),
+                    Err(e) => return say(Msg::Failed(e)),
+                }
             }
+            let mut msg = String::from("There's no bank on the Plaid server for Checken to add: every one it can use is already here. To add another, use Connect a Bank Account.");
+            if !skipped.is_empty() {
+                msg.push_str(&format!(
+                    " ({} was connected while the server used the other Plaid environment, so it can't be used now.)",
+                    skipped.join(", ")
+                ));
+            }
+            say(Msg::Failed(msg))
         });
     }
 
@@ -442,6 +467,7 @@ impl App {
                     self.status = "Signed out of Bank Sync on this computer. Your subscription and banks stay for your other computers.".into();
                 }
                 Msg::Pruned(text) => {
+                    self.plaid.prune_note = Some((text.clone(), text.contains("Couldn't remove")));
                     self.status = text;
                     // Read the subscription and the server's list again.
                     self.plaid.billing = None;
@@ -993,7 +1019,7 @@ impl App {
                     msg.push(' ');
                 }
                 msg.push_str(&format!(
-                    "Couldn't remove {}. A connection made while the server used the other Plaid environment (sandbox or production) can only be removed from that one.",
+                    "Couldn't remove {}.",
                     kept.join("; ")
                 ));
             }
@@ -1196,9 +1222,15 @@ impl App {
         // (left from reconnecting a bank, or from the other Plaid environment).
         // Banks another computer on this subscription updated lately are in
         // use there, so they're never offered for removal here.
-        let not_here = self.plaid.server_items.iter().flatten().filter(|(id, _, _)| self.ledger.plaid.item(id).is_none());
-        let elsewhere: Vec<String> = not_here.clone().filter(|(_, _, e)| *e).map(|(_, b, _)| b.clone()).collect();
-        let unused: Vec<(String, String)> = not_here.filter(|(_, _, e)| !*e).map(|(id, b, _)| (id.clone(), b.clone())).collect();
+        // Connections made in the other Plaid environment can't be removed from
+        // here (and don't count toward the limit), so they're listed apart.
+        let not_here = self.plaid.server_items.iter().flatten().filter(|i| self.ledger.plaid.item(&i.id).is_none());
+        let elsewhere: Vec<String> = not_here.clone().filter(|i| i.elsewhere && i.other_environment.is_none()).map(|i| i.bank.clone()).collect();
+        let other_env: Vec<(String, String)> =
+            not_here.clone().filter_map(|i| i.other_environment.clone().map(|e| (i.bank.clone(), e))).collect();
+        let unused: Vec<(String, String)> =
+            not_here.filter(|i| !i.elsewhere && i.other_environment.is_none()).map(|i| (i.id.clone(), i.bank.clone())).collect();
+        let prune_note = self.plaid.prune_note.clone();
         let mut sign_in = false;
         let mut sign_out = false;
         let mut prune = false;
@@ -1213,6 +1245,9 @@ impl App {
             .collect();
         egui::Modal::new(egui::Id::unique("plaid_settings")).frame(dialog_frame()).show(ctx, |ui| {
             ui.set_width(width);
+            // Scrolls when the window would be taller than the screen.
+            let tallest = (ctx.content_rect().height() - 60.0).max(300.0);
+            egui::ScrollArea::vertical().max_height(tallest).min_scrolled_height(tallest).auto_shrink([false, true]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
                 ui.set_width(width - 52.0);
                 ui.label(RichText::new("Bank Connections (Plaid)").size(22.0).color(NAVY));
@@ -1289,7 +1324,7 @@ impl App {
                     ));
                     ui.label(
                         RichText::new(
-                            "They're left from connecting a bank again, or from the other Plaid environment. Plaid still counts them as connected (in production it charges for each). Removing them disconnects them at Plaid; your accounts and transactions here aren't touched.",
+                            "They're left from connecting a bank again. Plaid still counts them as connected (in production it charges for each). Removing them disconnects them at Plaid; your accounts and transactions here aren't touched.",
                         )
                         .color(MUTED),
                     );
@@ -1311,6 +1346,26 @@ impl App {
                             ui.label(RichText::new("This can't be undone; connecting one again means signing in to the bank again.").color(MUTED));
                         }
                     });
+                }
+                if !other_env.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(semibold("Connections from another Plaid environment").size(14.0).color(NAVY));
+                    ui.add_space(4.0);
+                    let list: Vec<String> = other_env
+                        .iter()
+                        .map(|(b, e)| format!("{} (made in {e})", if b.is_empty() { "a bank" } else { b.as_str() }))
+                        .collect();
+                    ui.label(format!("The server also holds: {}.", list.join(", ")));
+                    ui.label(
+                        RichText::new(
+                            "They were connected while the server used a different Plaid environment, so it can't remove them now and they don't count toward your limit. The server's owner can remove them by adding that environment's Plaid secret to the server's settings, or by switching the server back.",
+                        )
+                        .color(MUTED),
+                    );
+                }
+                if let Some((note, failed)) = &prune_note {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(note).color(if *failed { RED } else { MUTED }));
                 }
                 if !elsewhere.is_empty() {
                     ui.add_space(8.0);
@@ -1376,6 +1431,7 @@ impl App {
                     }
                 });
             });
+            });
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
@@ -1411,6 +1467,7 @@ impl App {
         if close {
             // Read it again next time the window opens.
             self.plaid.billing = None;
+            self.plaid.prune_note = None;
         }
         if (save || demo) && !close {
             let server_t = server.trim().trim_end_matches('/').to_string();

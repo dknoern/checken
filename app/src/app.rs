@@ -929,10 +929,17 @@ impl eframe::App for App {
                         self.plaid.billing = Some(Ok(Some(b)));
                         // Two made-up connections the server holds that this Checken doesn't use.
                         if what == "settings-unused" {
+                            let item = |id: &str, bank: &str, elsewhere: bool, env: Option<&str>| crate::plaid::ServerItem {
+                                id: id.into(),
+                                bank: bank.into(),
+                                elsewhere,
+                                other_environment: env.map(Into::into),
+                            };
                             self.plaid.server_items = Some(vec![
-                                ("check-unused-1".into(), "Tartan Bank".into(), false),
-                                ("check-unused-2".into(), "First Platypus Bank".into(), false),
-                                ("check-elsewhere".into(), "Chase".into(), true),
+                                item("check-unused-1", "Tartan Bank", false, None),
+                                item("check-unused-2", "First Platypus Bank", false, None),
+                                item("check-elsewhere", "Chase", true, None),
+                                item("check-production", "BECU", false, Some("production")),
                             ]);
                         }
                         if let Some(Ok(Some(billing))) = self.plaid.billing.as_mut() {

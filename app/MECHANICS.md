@@ -244,6 +244,19 @@ Every connection the server keeps for the subscriber counts, including ones Chec
 - Checken: Bank Connections shows "3 of 5 bank connections used" (red at the limit, with what to do);
   connecting at the limit shows "Bank connection limit reached" with Open Bank Connections, where
   unused connections can be removed; the Turn on Bank Sync window says "Connect up to 5 banks".
+- Plaid environments: the server tags each connection with the Plaid environment it was made in
+  (`ITEM#….env`). A connection from the other environment (e.g. made in production while the server
+  now uses sandbox) doesn't count toward the limit, and `GET /api/items` reports `other_environment`.
+  Removing one needs that environment's secret (`PLAID_SECRET_PRODUCTION` / `_SANDBOX`); without it
+  the server answers 409 ITEM_OTHER_ENVIRONMENT. Older connections get tagged the first time removal
+  hits Plaid's "wrong Plaid environment" answer, or when reading its accounts or syncing it does
+  (those answer 409 ITEM_OTHER_ENVIRONMENT too).
+- "Add a bank already connected on the Plaid server" skips other-environment connections, tries
+  banks used on another computer first, and moves on to the next bank if one turns out to be from
+  the other environment; if none is left it says so, naming the skipped ones.
+- Checken lists such connections under "Connections from another Plaid environment" (not offered
+  for removal) and shows the outcome of Remove Unused Connections inside the Bank Connections window
+  (red when one couldn't be removed). The window scrolls when it's taller than the screen.
 
 ## Bank Sync accounts: sign in with an emailed code
 

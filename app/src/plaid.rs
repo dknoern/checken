@@ -517,32 +517,31 @@ pub fn exchange(server: &Endpoint, public_token: &str) -> Result<String, String>
     v.get("item_id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| "The server didn't return the connection's id.".into())
 }
 
-/// The bank connections the server holds: (item id, bank name).
-pub fn server_items(server: &Endpoint) -> Result<Vec<(String, String)>, String> {
-    let v = request(server, "GET", "/api/items", None)?;
-    let list = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    Ok(list
-        .iter()
-        .filter_map(|i| {
-            let id = i.get("item_id").and_then(Value::as_str)?.to_string();
-            let name = i.get("institution_name").and_then(Value::as_str).unwrap_or_default().to_string();
-            Some((id, name))
-        })
-        .collect())
+/// One bank connection the server holds for this account.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerItem {
+    pub id: String,
+    pub bank: String,
+    /// Another computer on this account updated it lately.
+    pub elsewhere: bool,
+    /// It was made in the other Plaid environment ("production" while the
+    /// server uses sandbox, say): it can't be used or removed from here.
+    pub other_environment: Option<String>,
 }
 
-/// The same, with whether another computer on this subscription updated
-/// each bank lately (bank id, bank name, used elsewhere).
-pub fn server_items_detailed(server: &Endpoint) -> Result<Vec<(String, String, bool)>, String> {
+/// The server's bank connections for this account, with how each is used.
+pub fn server_items_detailed(server: &Endpoint) -> Result<Vec<ServerItem>, String> {
     let v = request(server, "GET", "/api/items", None)?;
     let list = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(list
         .iter()
         .filter_map(|i| {
-            let id = i.get("item_id").and_then(Value::as_str)?.to_string();
-            let name = i.get("institution_name").and_then(Value::as_str).unwrap_or_default().to_string();
-            let elsewhere = i.get("used_elsewhere").and_then(Value::as_bool).unwrap_or(false);
-            Some((id, name, elsewhere))
+            Some(ServerItem {
+                id: i.get("item_id").and_then(Value::as_str)?.to_string(),
+                bank: i.get("institution_name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                elsewhere: i.get("used_elsewhere").and_then(Value::as_bool).unwrap_or(false),
+                other_environment: i.get("other_environment").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+            })
         })
         .collect())
 }
