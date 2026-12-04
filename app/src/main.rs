@@ -10,6 +10,7 @@ mod import;
 mod model;
 mod plaid;
 mod qfx;
+mod update;
 
 /// Names the running app "Checken" for macOS (the Dock and menu bar), in case
 /// the system remembered the program file under another spelling.

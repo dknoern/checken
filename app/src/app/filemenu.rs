@@ -122,9 +122,20 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
         ],
     )
     .ok()?;
-    let menu = Menu::with_items(&[&app_menu, &file, &view, &window]).ok()?;
+    let help = Submenu::with_items(
+        "Help",
+        true,
+        &[
+            &item("check_updates", "Check for Updates…", None),
+            &PredefinedMenuItem::separator(),
+            &item("open_website", "Checken Website", None),
+        ],
+    )
+    .ok()?;
+    let menu = Menu::with_items(&[&app_menu, &file, &view, &window, &help]).ok()?;
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
+    help.set_as_help_menu_for_nsapp();
 
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let wake = ctx.clone();
@@ -177,6 +188,12 @@ impl App {
                 "go_reports" => self.go(View::Reports),
                 "go_budgets" => self.go(View::Budget),
                 "go_categories" => self.go(View::Categories),
+                "check_updates" => self.check_for_updates(ctx, true),
+                "open_website" => {
+                    if let Err(e) = crate::plaid::open_in_browser(crate::update::SITE) {
+                        self.status = e;
+                    }
+                }
                 _ => {}
             }
         }

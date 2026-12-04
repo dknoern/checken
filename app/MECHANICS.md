@@ -262,3 +262,15 @@ the person to every computer they sign in on (replaces the earlier pairing codes
   Amazon SES (DKIM-verified domain, DMARC p=none), set up by the CDK stack.
 - Each computer keeps its own sync cursor; the server records which computer synced each bank and
   never offers a bank another computer used in the last 60 days for removal.
+
+## Check for Updates (Help › Check for Updates…, ⋯ › Check for Updates…)
+
+Checken compares its own version (Cargo.toml's, stamped 0.1.<build number> by the GitHub build) with
+the newest build the website lists in https://checken.org/downloads.json (written by the same build).
+- Newer: "A new version of Checken is available" (0.1.12 is out, you have 0.1.11) with Download (the
+  .dmg on a Mac, the installer on Windows, checken.org's downloads on Linux, in the browser) and Later.
+- Same or older: "You're up to date". No connection: "Couldn't check for updates" with Try Again.
+- Versions compare number by number (0.1.12 > 0.1.9).
+- A quiet check runs once at launch (never in screenshot runs; CHECKEN_NO_UPDATE_CHECK turns it off);
+  it only mentions a newer version in the status line.
+- Help › Checken Website opens checken.org.

@@ -13,6 +13,7 @@ mod library;
 mod print;
 mod register;
 mod reports;
+mod updates;
 mod widgets;
 
 use crate::model::*;
@@ -96,6 +97,8 @@ struct App {
     pending_restore: Option<filemenu::PendingRestore>,
     /// File > Purge All Data's confirmation, while it's open.
     pending_purge: Option<filemenu::PurgeDialog>,
+    /// Help › Check for Updates: the check running and its window.
+    updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
     /// Duplicate imported transactions waiting for the person to confirm.
     pending_dedupe: Option<Vec<u64>>,
@@ -188,6 +191,7 @@ impl App {
             menu_bar: None,
             pending_restore: None,
             pending_purge: None,
+            updates: updates::Updates::default(),
             pending_import: None,
             pending_dedupe: None,
             pending_delete_account: None,
@@ -230,6 +234,19 @@ impl App {
         }
         if let Ok(which) = std::env::var("CHECKEN_CATEGORY_DIALOG") {
             app.open_category_dialog(&which);
+        }
+        // CHECKEN_UPDATE=available|current|failed shows the Check for Updates
+        // window in that state (for checks and screenshots).
+        if let Ok(which) = std::env::var("CHECKEN_UPDATE") {
+            app.updates.view = Some(match which.as_str() {
+                "available" => updates::UpdateView::Available(crate::update::Latest {
+                    version: "0.1.12".into(),
+                    download: format!("{}downloads/Checken-mac.dmg", crate::update::SITE),
+                }),
+                "current" => updates::UpdateView::UpToDate(crate::update::current().into()),
+                "failed" => updates::UpdateView::Failed("Couldn't reach checken.org (could not resolve host).".into()),
+                _ => updates::UpdateView::Checking,
+            });
         }
         // CHECKEN_PURGE=1 opens the Purge All Data confirmation at start (for checks).
         if std::env::var("CHECKEN_PURGE").as_deref() == Ok("1") {
@@ -399,6 +416,12 @@ impl App {
             if ui.button("Bank Connections (Plaid)…").clicked() {
                 ui.close();
                 self.plaid_open_settings();
+            }
+            ui.separator();
+            if ui.button("Check for Updates…").clicked() {
+                ui.close();
+                let ctx = ui.ctx().clone();
+                self.check_for_updates(&ctx, true);
             }
             ui.separator();
             if ui.button(RichText::new("Purge All Data…").color(RED)).clicked() {
@@ -776,6 +799,23 @@ impl App {
     }
 }
 
+/// Checken's icon as a texture, made once and kept, for windows that show it.
+pub(super) fn icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("checken_icon_texture");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let size = 96u32;
+    let px = crate::icon::pixels(size);
+    if px.len() != (size * size * 4) as usize {
+        return None;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], &px);
+    let t = ctx.load_texture("checken-icon", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
+
 fn chevron(ui: &egui::Ui, c: egui::Pos2, open: bool) {
     let s = 4.0;
     let st = Stroke::new(1.5, Color32::from_gray(90));
@@ -841,6 +881,15 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_menu(&ctx);
+        self.updates_poll();
+        // A quiet check for a newer Checken at launch (never in a screenshot
+        // run); it only says something, in the status line, if there is one.
+        if !self.updates.launch_checked {
+            self.updates.launch_checked = true;
+            if self.shot.is_none() && std::env::var_os("CHECKEN_NO_UPDATE_CHECK").is_none() {
+                self.check_for_updates(&ctx, false);
+            }
+        }
         self.plaid_poll();
         if let Some(what) = self.plaid_autostart.take() {
             match what.as_str() {
@@ -955,6 +1004,7 @@ impl eframe::App for App {
         self.report_dialog(&ctx);
         self.restore_dialog(&ctx);
         self.purge_dialog(&ctx);
+        self.updates_dialog(&ctx);
         self.plaid_dialogs(&ctx);
         self.category_dialog(&ctx);
         self.import_dialog(&ctx);
