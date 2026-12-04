@@ -8,6 +8,11 @@
 #
 # Each run's files are attached to it (Actions → the run → Artifacts). Pushing a
 # version tag such as v0.2.0 also publishes them as a GitHub release.
+#
+# Version numbers: every build is stamped by app/scripts/set-version.sh as
+# <major>.<minor> from Cargo.toml plus GitHub's run number (0.1.57 for the 57th
+# run), or the tag's version for a v* tag. Nothing is committed back; raise
+# major/minor by editing Cargo.toml.
 # Pushes to main also publish the website (app/site) to GitHub Pages, with
 # these installers as its Download buttons.
 
@@ -42,6 +47,10 @@ jobs:
         with:
           workspaces: app
 
+      # After the cache step, so the stamped Cargo.lock doesn't change its key.
+      - name: Set the version (0.1.<build number>, or the tag's)
+        run: ./scripts/set-version.sh
+
       - name: Build and package
         run: UNIVERSAL=1 ./scripts/make-dmg.sh
 
@@ -65,6 +74,10 @@ jobs:
             app/target/cross
           key: cross-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: cross-
+
+      # After the cache step, so the stamped Cargo.lock doesn't change its key.
+      - name: Set the version (0.1.<build number>, or the tag's)
+        run: ./scripts/set-version.sh
 
       - name: Build and package (in Docker)
         env:
@@ -116,6 +129,10 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      # The same version as the installers, for the site's downloads.json.
+      - name: Set the version
+        run: ./app/scripts/set-version.sh
 
       - name: Put the site and the latest downloads together
         run: ./app/site/assemble.sh artifacts _site
