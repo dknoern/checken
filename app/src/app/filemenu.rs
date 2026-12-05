@@ -211,7 +211,7 @@ impl App {
             .add_filter("Checken backup", &["json"])
             .save_file();
         let Some(path) = picked else { return };
-        self.status = match self.ledger.save_to(&path) {
+        self.status = match self.ledger.save_backup_to(&path) {
             Ok(()) => format!("Backup saved to {}.", path.display()),
             Err(e) => format!("Couldn't save the backup: {e}"),
         };
@@ -288,16 +288,18 @@ impl App {
         if restore && !close {
             let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
             let safety = data_path().with_file_name(format!("ledger before restore {stamp}.json"));
-            if let Err(e) = self.ledger.save_to(&safety) {
+            if let Err(e) = self.ledger.save_backup_to(&safety) {
                 self.status = format!("Didn't restore: couldn't keep a safety copy first ({e}).");
                 return;
             }
-            // A backup from before Bank Sync keeps this Checken's subscription.
+            // This computer's Bank Sync key and bank server always stay: a
+            // backup (even an older one that still holds a key, or one someone
+            // else sent) can't tie this Checken's banks to another account.
             let key = std::mem::take(&mut self.ledger.plaid.subscriber_key);
+            let server = std::mem::take(&mut self.ledger.plaid.server_url);
             self.ledger = pending.ledger;
-            if self.ledger.plaid.subscriber_key.is_empty() {
-                self.ledger.plaid.subscriber_key = key;
-            }
+            self.ledger.plaid.subscriber_key = key;
+            self.ledger.plaid.server_url = server;
             self.acct_filter = None;
             self.selected = None;
             self.form = None;
@@ -383,11 +385,17 @@ impl App {
     fn purge_all(&mut self, sample: bool) {
         // A screenshot run never touches the person's files.
         if self.shot.is_none() {
+            // The folder itself stays (only what's in it goes), so a Finder
+            // window open on it keeps showing it, with the new ledger.json.
             if let Some(dir) = data_path().parent() {
-                if dir.exists() {
-                    if let Err(e) = std::fs::remove_dir_all(dir) {
-                        self.status = format!("Couldn't purge the data folder: {e}");
-                        return;
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let gone = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                        if let Err(e) = gone {
+                            self.status = format!("Couldn't purge the data folder: {e}");
+                            return;
+                        }
                     }
                 }
             }

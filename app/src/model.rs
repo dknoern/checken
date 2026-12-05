@@ -232,7 +232,8 @@ pub struct Ledger {
     pub next_id: u64,
     #[serde(default)]
     pub reports: Vec<SavedReport>,
-    /// Bank connections through Plaid and what they've downloaded (no secrets).
+    /// Bank connections through Plaid and what they've downloaded. Bank access
+    /// keys stay on the server; the Bank Sync key here is left out of backups.
     #[serde(default)]
     pub plaid: crate::plaid::PlaidData,
 }
@@ -263,6 +264,38 @@ pub fn today() -> NaiveDate {
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Makes a folder only the person can open (0700 on Mac and Linux), and
+/// tightens one that already exists. Other systems keep their own rules.
+pub fn private_dir(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())
+    }
+}
+
+/// Writes a new file only the person can read (0600 on Mac and Linux),
+/// replacing any file already there.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(path);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 pub fn data_path() -> PathBuf {
@@ -313,19 +346,40 @@ impl Ledger {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        self.save_to(&data_path())
+        let path = data_path();
+        if let Some(dir) = path.parent() {
+            private_dir(dir)?;
+        }
+        self.save_to(&path)
     }
 
     /// Writes the whole ledger to a file, via a temporary file so a failed
-    /// write never leaves half a file behind.
+    /// write never leaves half a file behind. The file can be read only by
+    /// the person (0600 on Mac and Linux).
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        write_private(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// The ledger as a backup keeps it: everything except this computer's
+    /// Bank Sync key and bank server address. Those stay out of backups, so a
+    /// backup copied to the cloud or shared never gives someone the key, and
+    /// restoring someone else's backup can't tie your banks to their account.
+    pub fn for_backup(&self) -> Ledger {
+        let mut l = self.clone();
+        l.plaid.subscriber_key.clear();
+        l.plaid.server_url.clear();
+        l
+    }
+
+    /// Saves a backup copy (see `for_backup`).
+    pub fn save_backup_to(&self, path: &std::path::Path) -> Result<(), String> {
+        self.for_backup().save_to(path)
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -784,6 +838,28 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backups_leave_out_the_bank_sync_key() {
+        let mut l = Ledger::sample();
+        l.plaid.subscriber_key = "secret-key".into();
+        l.plaid.server_url = "https://example.invalid".into();
+        let b = l.for_backup();
+        assert!(b.plaid.subscriber_key.is_empty() && b.plaid.server_url.is_empty());
+        assert_eq!(b.transactions.len(), l.transactions.len());
+        let dir = std::env::temp_dir().join(format!("checken-perm-test-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        let path = dir.join("backup.json");
+        l.save_backup_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("secret-key") && !text.contains("example.invalid"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
 
     #[test]
     fn categories_form_a_tree_like_quickens() {

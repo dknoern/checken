@@ -145,15 +145,21 @@ impl App {
             rows = rows_html,
             printed = chrono::Local::now().format("%B %-d, %Y at %-I:%M %p"),
         );
-        let dir = std::env::temp_dir().join("Checken Print");
+        // Printed reports go in a private folder inside Checken's own data
+        // folder, never a shared one like /tmp: only the person can read them,
+        // and nobody else can plant a link there to redirect the write.
+        let dir = crate::model::data_path().with_file_name("Print");
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
         let path = dir.join(format!("{}.html", safe.trim()));
-        let written = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, html));
-        if let Err(e) = written {
-            self.status = format!("Couldn't prepare the report for printing: {e}");
+        // A screenshot run never writes files.
+        if self.shot.is_some() {
             return;
         }
-        if self.shot.is_some() {
+        let written = crate::model::private_dir(&dir)
+            .map_err(std::io::Error::other)
+            .and_then(|_| crate::model::write_private(&path, html.as_bytes()));
+        if let Err(e) = written {
+            self.status = format!("Couldn't prepare the report for printing: {e}");
             return;
         }
         self.status = match open_file(&path) {

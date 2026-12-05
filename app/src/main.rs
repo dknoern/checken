@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
     }
     // `--backup <file.json>` saves a backup of all the data and exits.
     if let Some(path) = args.iter().position(|a| a == "--backup").and_then(|i| args.get(i + 1)) {
-        match model::Ledger::load().save_to(std::path::Path::new(path)) {
+        match model::Ledger::load().save_backup_to(std::path::Path::new(path)) {
             Ok(()) => std::process::exit(0),
             Err(e) => {
                 eprintln!("couldn't save the backup: {e}");

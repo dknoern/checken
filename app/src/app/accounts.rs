@@ -480,7 +480,7 @@ impl App {
         if self.shot.is_none() {
             let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
             let safety = data_path().with_file_name(format!("ledger before deleting an account {stamp}.json"));
-            if let Err(e) = self.ledger.save_to(&safety) {
+            if let Err(e) = self.ledger.save_backup_to(&safety) {
                 self.status = format!("Didn't delete {name}: couldn't keep a safety copy first ({e}).");
                 return;
             }

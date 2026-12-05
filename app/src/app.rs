@@ -59,6 +59,8 @@ struct App {
     reg_tab: register::RegTab,
     date_filter: register::DateFilter,
     status_filter: register::StatusFilter,
+    /// The register column the lines are sorted by, and whether descending.
+    reg_sort: (register::SortCol, bool),
     cat_filter: Option<String>,
     search: String,
     selected: Option<u64>,
@@ -129,6 +131,11 @@ impl App {
         }
         // A screenshot run reads the data but never changes files.
         let mut ledger = Ledger::load_with(shot.is_none());
+        // CHECKEN_SAMPLE=1 shows the sample data in a screenshot run, whatever
+        // the person's data holds (it's never saved).
+        if shot.is_some() && std::env::var("CHECKEN_SAMPLE").as_deref() == Ok("1") {
+            ledger = Ledger::sample();
+        }
         // CHECKEN_PLAID_SERVER points a check run at another Plaid server.
         if let Ok(server) = std::env::var("CHECKEN_PLAID_SERVER") {
             ledger.plaid.server_url = server;
@@ -161,6 +168,8 @@ impl App {
             reg_tab: if env == "spending" { register::RegTab::Spending } else { register::RegTab::Transactions },
             date_filter: register::DateFilter::ThisYear,
             status_filter: register::StatusFilter::Any,
+            // Newest first, as Quicken opens a register. CHECKEN_SORT=<column>[-up|-down] for checks.
+            reg_sort: register::SortCol::from_env(),
             cat_filter: None,
             search: String::new(),
             selected: None,

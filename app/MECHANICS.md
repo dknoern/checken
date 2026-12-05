@@ -169,7 +169,7 @@ with Quicken's Web Connect header):
   "ledger (couldn't be read) <date>.json" and the sample is shown.
 - Purge All Data… asks first: the person must tick "I understand this can't be undone."
   before the red Purge button works; Cancel or Escape leaves everything as it was.
-- Purging erases Checken's whole data folder (ledger, safety copies, automatic backups), then
+- Purging erases everything in Checken's data folder (ledger, safety copies, automatic backups; the folder itself stays, so an open Finder window keeps showing it), then
   starts again Empty (categories and reports only) or With sample data. Backups saved
   elsewhere and banks connected on the Plaid server aren't touched.
 - Meant for developers clearing test data; expected to be removed in a later release.
@@ -186,8 +186,15 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
   the ledger (`plaid.subscriber_key`) and sends it as `X-Checken-Key` and `Authorization: Bearer`
   (CloudFront, in front of the AWS server, passes X-Checken-Key on for every method), handed to curl
   as a config on its input (never on the command line). A server that doesn't know the key → register
-  again. A different server URL in Bank Connections → a new key. Purge All Data and restoring an
-  older backup keep the key (the subscription belongs to the person).
+  again. A different server URL in Bank Connections → a new key. Purge All Data and restoring any
+  backup keep this computer's key and server (the subscription belongs to the person).
+- Security: backups (File > Save a Backup, `--backup`) and safety copies leave out
+  `subscriber_key` and `server_url`; restoring always keeps the current ones, so a backup from
+  someone else can't tie your banks to their account. On Mac and Linux the data folder is 0700 and
+  every file Checken writes (data, backups, safety copies, printed reports) is 0600, written as a
+  new file so a planted link can't redirect it. Printed reports go to `Print/` in the data folder,
+  not a shared temp folder. QFX/OFX files find `<OFX>` in any letter case without upper-casing the
+  whole text (which could crash on letters like "ﬀ").
 - Check: before connecting or updating, `GET /api/billing/status`. Not subscribed → the "Turn on
   Bank Sync" window (price, what's free, ✓ list, "You pay with Stripe in your web browser").
   "Subscribe for $2.00/month" → `POST /api/billing/checkout` → Stripe Checkout opens in the
@@ -295,3 +302,20 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - A quiet check runs once at launch (never in screenshot runs; CHECKEN_NO_UPDATE_CHECK turns it off);
   it only mentions a newer version in the status line.
 - Help › Checken Website opens checken.org.
+
+## Sorting the register (click a column heading)
+
+- Every register heading sorts: the status dot, Date, Check #, Payee, Category, Amount, Balance and
+  (with all accounts) Account. Clicking the sorted heading reverses it.
+- A new column starts ascending (A–Z, smallest amount first, uncleared before cleared before
+  reconciled); Date starts descending (newest first), which is also how a register opens.
+- Ties keep newest first. Blank check numbers, payees and Uncategorized sort after the others;
+  check numbers compare as numbers.
+- The sorted heading is blue with a 2-pixel blue rule above it and a chevron at the column's right
+  edge (down = descending, up = ascending), as in Quicken. Balances are still the running balance
+  in date order; sorting only changes the order lines are shown in.
+- The heading row sits directly under the filter bar with no gap, between thin gray rules above
+  and below, with short gray dividers between columns; the sorted heading is semibold.
+- The sort stays while switching accounts and tabs (it isn't saved between launches).
+  Check hooks: CHECKEN_SORT=<status|date|number|payee|category|amount|balance|account>[-up|-down];
+  CHECKEN_SAMPLE=1 shows the sample data in a screenshot run.

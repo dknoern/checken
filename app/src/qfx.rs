@@ -59,12 +59,21 @@ fn unescape(v: &str) -> String {
     v.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&apos;", "'").replace("&quot;", "\"").replace("&nbsp;", " ")
 }
 
+/// Where `needle` (ASCII) first appears in `text`, in any letter case, as a
+/// position in `text` itself. (Upper-casing the whole text first can change
+/// its length, as "ﬀ" becomes "FF", so a position found there may fall
+/// inside a character of the original.)
+fn find_ignore_case(text: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    text.char_indices().map(|(i, _)| i).find(|&i| text.as_bytes().get(i..i + n.len()).is_some_and(|w| w.eq_ignore_ascii_case(n)))
+}
+
 /// Reads a QFX/OFX file into rows for the import preview.
 pub fn parse(text: &str) -> Result<Parsed, String> {
     if !looks_like_ofx(text) {
         return Err("It doesn't look like a QFX or OFX bank file.".into());
     }
-    let start = text.find("<OFX>").or_else(|| text.to_uppercase().find("<OFX>")).unwrap_or(0);
+    let start = find_ignore_case(text, "<OFX>").unwrap_or(0);
     let body = &text[start..];
     // Walk the tags: "<TAG>value" (a value runs to the next "<"), "<TAG>" and "</TAG>".
     let mut org = String::new();
@@ -239,6 +248,15 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
 mod tests {
     use super::*;
     use crate::import::{Plan, Target, apply, default_targets};
+
+    #[test]
+    fn odd_letters_before_the_header_dont_crash() {
+        // "ﬀ" grows when upper-cased; the start must still be found in the original text.
+        let text = format!("\u{fb00}OFXHEADER:100\n<ofx>{}", &SGML[SGML.find("<OFX>").unwrap() + 5..]);
+        let _ = parse(&text);
+        assert_eq!(find_ignore_case("\u{fb00}<ofx>", "<OFX>"), Some(3));
+        assert_eq!(find_ignore_case("abc", "<OFX>"), None);
+    }
 
     const SGML: &str = "OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX>\n<SIGNONMSGSRSV1><SONRS><FI><ORG>BECU<FID>1234</FI></SONRS></SIGNONMSGSRSV1>\n\
 <BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD\n<BANKACCTFROM><BANKID>325081403<ACCTID>000123456789<ACCTTYPE>CHECKING</BANKACCTFROM>\n\

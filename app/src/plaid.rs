@@ -67,7 +67,8 @@ pub struct PlaidLink {
     pub mask: String,
 }
 
-/// Everything Plaid-related the ledger keeps (no secrets).
+/// Everything Plaid-related the ledger keeps. Bank access keys stay on the
+/// server; `subscriber_key` is a secret and is left out of backups.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct PlaidData {
     #[serde(default)]

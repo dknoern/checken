@@ -49,6 +49,51 @@ impl DateFilter {
     }
 }
 
+/// A register column the lines can be sorted by (click its heading; click
+/// again to reverse), as in Quicken.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SortCol {
+    Status,
+    Date,
+    Number,
+    Payee,
+    Category,
+    Amount,
+    Balance,
+    Account,
+}
+
+impl SortCol {
+    /// The columns in heading order (the status dot first).
+    pub const ORDER: [SortCol; 8] =
+        [SortCol::Status, SortCol::Date, SortCol::Number, SortCol::Payee, SortCol::Category, SortCol::Amount, SortCol::Balance, SortCol::Account];
+
+    /// Which way a column sorts first: dates newest first, everything else
+    /// from the top (A to Z, smallest amount first).
+    pub fn starts_descending(self) -> bool {
+        self == SortCol::Date
+    }
+
+    /// The starting sort: newest first, or CHECKEN_SORT (e.g. "payee",
+    /// "amount-down") for checks.
+    pub fn from_env() -> (SortCol, bool) {
+        let Ok(v) = std::env::var("CHECKEN_SORT") else { return (SortCol::Date, true) };
+        let v = v.to_lowercase();
+        let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+        let col = match name {
+            "status" => SortCol::Status,
+            "number" | "check" => SortCol::Number,
+            "payee" => SortCol::Payee,
+            "category" => SortCol::Category,
+            "amount" => SortCol::Amount,
+            "balance" => SortCol::Balance,
+            "account" => SortCol::Account,
+            _ => SortCol::Date,
+        };
+        (col, dir.map_or(col.starts_descending(), |d| d == "down"))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum StatusFilter {
     Any,
@@ -171,7 +216,41 @@ impl App {
                     || self.ledger.account_name(r.account).to_lowercase().contains(&needle)
                     || num(r.amount).contains(&needle))
         });
+        // Newest first; another column sorts on top of that, so lines that
+        // tie (the same payee, say) stay newest first.
         rows.reverse();
+        let (col, desc) = self.reg_sort;
+        let txns = &self.ledger.transactions;
+        let text = |s: &str| s.trim().to_lowercase();
+        let cmp = |a: &Row, b: &Row| -> std::cmp::Ordering {
+            let (ta, tb) = (&txns[a.txn], &txns[b.txn]);
+            match col {
+                SortCol::Date => std::cmp::Ordering::Equal,
+                SortCol::Status => (ta.cleared as u8).cmp(&(tb.cleared as u8)),
+                SortCol::Number => {
+                    // Check numbers in number order; blank ones last.
+                    let key = |t: &Transaction| (t.number.trim().is_empty(), t.number.trim().parse::<u64>().ok(), text(&t.number));
+                    key(ta).cmp(&key(tb))
+                }
+                SortCol::Payee => (ta.payee.trim().is_empty(), text(&ta.payee)).cmp(&(tb.payee.trim().is_empty(), text(&tb.payee))),
+                SortCol::Category => {
+                    let key = |t: &Transaction, acct: u32| {
+                        let c = if t.category.is_empty() && t.transfer.is_none() && t.splits.is_empty() { String::new() } else { text(&self.category_text(t, acct)) };
+                        (c.is_empty(), c)
+                    };
+                    key(ta, a.account).cmp(&key(tb, b.account))
+                }
+                SortCol::Amount => a.amount.total_cmp(&b.amount),
+                SortCol::Balance => a.balance.total_cmp(&b.balance),
+                SortCol::Account => text(&self.ledger.account_name(a.account)).cmp(&text(&self.ledger.account_name(b.account))),
+            }
+        };
+        match (col, desc) {
+            (SortCol::Date, true) => {}
+            (SortCol::Date, false) => rows.reverse(),
+            (_, false) => rows.sort_by(cmp),
+            (_, true) => rows.sort_by(|a, b| cmp(b, a)),
+        }
         rows
     }
 
@@ -292,7 +371,12 @@ impl App {
         if self.reg_tab != RegTab::Transactions {
             self.category_chart(ui);
         }
-        ui.add_space(4.0);
+        // The headings sit right under the filter bar, as in Quicken.
+        if self.reg_tab == RegTab::Transactions {
+            ui.add_space(-ui.spacing().item_spacing.y);
+        } else {
+            ui.add_space(4.0);
+        }
         self.register_table(ui, &rows);
     }
 
@@ -453,22 +537,67 @@ impl App {
         if all {
             names.push("ACCOUNT");
         }
+        let (sort_col, sort_desc) = self.reg_sort;
+        let mut sort_click: Option<SortCol> = None;
         table
             .header(26.0, |mut h| {
                 for (i, name) in names.iter().enumerate() {
-                    h.col(|ui| {
-                        let color = if i == 1 { ACCENT } else { Color32::from_gray(80) };
-                        let text = col_header(name, color);
-                        if i == 5 || i == 6 {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text));
+                    let this = SortCol::ORDER[i];
+                    let sorted = this == sort_col;
+                    let last = i + 1 == names.len();
+                    let (_, resp) = h.col(|ui| {
+                        let color = if sorted { ACCENT } else { Color32::from_gray(80) };
+                        let text = if sorted { col_header(name, color).font(semibold_font(10.5)) } else { col_header(name, color) };
+                        let r = ui.max_rect();
+                        // Quicken's heading row: a thin rule above and below
+                        // across the whole table, and a short divider at each
+                        // column's right edge.
+                        let (sx, sy) = (ui.spacing().item_spacing.x / 2.0, ui.spacing().item_spacing.y);
+                        let line = Stroke::new(1.0, Color32::from_gray(212));
+                        let span = r.left() - sx..=r.right() + sx;
+                        // Each cell clips to itself; the rules reach into the gaps between cells.
+                        let mut p = ui.painter().clone();
+                        p.set_clip_rect(clip);
+                        p.hline(span.clone(), r.top(), line);
+                        p.hline(span.clone(), r.bottom() + sy / 2.0, line);
+                        if !last {
+                            p.vline(r.right() + sx, r.top() + 6.0..=r.bottom() - 6.0, line);
+                        }
+                        // The sorted column: a blue rule above it and a chevron
+                        // at its right edge (down: descending, up: ascending).
+                        let numeric = i == 5 || i == 6;
+                        let chevron_w = if sorted && i != 0 { 20.0 } else { 0.0 };
+                        if numeric {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(chevron_w);
+                                ui.label(text);
+                            });
                         } else if i == 0 {
-                            ui.painter().circle_filled(ui.max_rect().center(), 3.5, Color32::from_gray(70));
+                            ui.painter().circle_filled(r.center(), 3.5, if sorted { ACCENT } else { Color32::from_gray(70) });
                         } else {
                             ui.label(text);
                         }
-                        let r = ui.max_rect();
-                        ui.painter().hline(r.x_range(), r.bottom() + 2.0, Stroke::new(1.0, Color32::from_rgb(0xc9, 0xcf, 0xa8)));
+                        if sorted {
+                            p.hline(span, r.top() + 0.5, Stroke::new(2.0, ACCENT));
+                            if i != 0 {
+                                let c = egui::pos2(r.right() - 8.0, r.center().y);
+                                let (dy, w) = (if sort_desc { 3.0 } else { -3.0 }, 5.5);
+                                let pts = vec![egui::pos2(c.x - w, c.y - dy), egui::pos2(c.x, c.y + dy), egui::pos2(c.x + w, c.y - dy)];
+                                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3, ACCENT)));
+                            }
+                        }
                     });
+                    let dir = if sorted { if sort_desc { "descending" } else { "ascending" } } else { "" };
+                    let tip = match (i, sorted) {
+                        (0, true) => format!("Sorted by status, {dir}. Click to reverse."),
+                        (0, false) => "Sort by status".to_string(),
+                        (_, true) => format!("Sorted by {}, {dir}. Click to reverse.", name.to_lowercase()),
+                        (_, false) => format!("Sort by {}", name.to_lowercase()),
+                    };
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+                    if resp.clicked() {
+                        sort_click = Some(this);
+                    }
                 }
             })
             .body(|body| {
@@ -595,6 +724,10 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No transactions match. Try Clear Filters, or click New below to add one.").color(MUTED));
             });
+        }
+        // A heading click sorts by that column; the sorted one reverses.
+        if let Some(c) = sort_click {
+            self.reg_sort = if c == sort_col { (c, !sort_desc) } else { (c, c.starts_descending()) };
         }
         if let Some(i) = toggle {
             let t = &mut self.ledger.transactions[i];
