@@ -131,6 +131,12 @@ impl App {
         }
         // A screenshot run reads the data but never changes files.
         let mut ledger = Ledger::load_with(shot.is_none());
+        // With no data file yet (a first launch, or after Purge All Data),
+        // write it now, so ledger.json is always where the person expects it
+        // even before they change anything. Screenshot runs never write.
+        if shot.is_none() && !crate::model::data_path().exists() {
+            let _ = ledger.save();
+        }
         // CHECKEN_SAMPLE=1 shows the sample data in a screenshot run, whatever
         // the person's data holds (it's never saved).
         if shot.is_some() && std::env::var("CHECKEN_SAMPLE").as_deref() == Ok("1") {
@@ -394,6 +400,10 @@ impl App {
             if ui.button("Restore from Backup…").clicked() {
                 ui.close();
                 self.choose_restore();
+            }
+            if ui.button(filemenu::SHOW_DATA_LABEL).clicked() {
+                ui.close();
+                self.show_data_file();
             }
             if ui.button("Import Quicken CSV File…").clicked() {
                 ui.close();

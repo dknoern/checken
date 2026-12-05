@@ -82,6 +82,7 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
             &PredefinedMenuItem::separator(),
             &item("backup", "Save a Backup…", key(cmd | Modifiers::SHIFT, Code::KeyB)),
             &item("restore", "Restore from Backup…", None),
+            &item("show_data", SHOW_DATA_LABEL, None),
             &PredefinedMenuItem::separator(),
             &import,
             &PredefinedMenuItem::separator(),
@@ -152,6 +153,15 @@ pub fn install(_ctx: &egui::Context) -> Option<MenuBar> {
     None
 }
 
+/// The menu item that shows where Checken keeps its data.
+pub(super) const SHOW_DATA_LABEL: &str = if cfg!(target_os = "macos") {
+    "Show Data File in Finder"
+} else if cfg!(windows) {
+    "Show Data File in Explorer"
+} else {
+    "Show Data Folder"
+};
+
 pub(super) fn documents_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).map(|h| h.join("Documents")).unwrap_or_else(|| PathBuf::from("."))
 }
@@ -174,6 +184,7 @@ impl App {
                 }
                 "backup" => self.save_backup(),
                 "restore" => self.choose_restore(),
+                "show_data" => self.show_data_file(),
                 "import_quicken_csv" => self.choose_import(super::importer::Source::Quicken),
                 "import_mint_csv" => self.choose_import(super::importer::Source::Mint),
                 "import_fidelity_csv" => self.choose_import(super::importer::Source::Fidelity),
@@ -214,6 +225,30 @@ impl App {
         self.status = match self.ledger.save_backup_to(&path) {
             Ok(()) => format!("Backup saved to {}.", path.display()),
             Err(e) => format!("Couldn't save the backup: {e}"),
+        };
+    }
+
+    /// File > Show Data File in Finder: saves the data file if it isn't
+    /// there yet, then shows it selected in Finder (Explorer on Windows, the
+    /// folder elsewhere), and puts its full path in the status line.
+    pub(super) fn show_data_file(&mut self) {
+        let path = crate::model::data_path();
+        if self.shot.is_none() && !path.exists() {
+            if let Err(e) = self.ledger.save() {
+                self.status = format!("Couldn't save the data file: {e}");
+                return;
+            }
+        }
+        let shown = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg("-R").arg(&path).spawn()
+        } else if cfg!(windows) {
+            std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(&path)).spawn()
+        };
+        self.status = match shown {
+            Ok(_) => format!("Your data is in {}", path.display()),
+            Err(e) => format!("Your data is in {} (couldn't open it: {e})", path.display()),
         };
     }
 

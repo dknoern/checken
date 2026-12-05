@@ -165,8 +165,11 @@ with Quicken's Web Connect header):
 ## Sample data and Purge All Data (developer tool; File > Purge All Data…, ⋯ menu)
 
 - With no ledger.json in Checken's data folder, Checken starts with sample accounts and
-  transactions (saved there on the first change). A file that can't be read is renamed
-  "ledger (couldn't be read) <date>.json" and the sample is shown.
+  transactions, and saves them there at once, so ledger.json exists from the first launch
+  (Mac: ~/Library/Application Support/Checken; elsewhere ~/.checken). A file that can't be
+  read is renamed "ledger (couldn't be read) <date>.json" and the sample is shown.
+- File > Show Data File in Finder (also in the ⋯ menu; "in Explorer" on Windows) saves the file
+  if it's missing, shows it selected in Finder and puts its full path in the status line.
 - Purge All Data… asks first: the person must tick "I understand this can't be undone."
   before the red Purge button works; Cancel or Escape leaves everything as it was.
 - Purging erases everything in Checken's data folder (ledger, safety copies, automatic backups; the folder itself stays, so an open Finder window keeps showing it), then
