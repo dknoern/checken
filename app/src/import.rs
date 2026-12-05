@@ -1,5 +1,6 @@
 //! Reading transactions from a CSV file exported by Quicken (or a Mint.com
-//! style CSV) and adding them to the ledger. See MECHANICS.md, "Import".
+//! style CSV, or Fidelity Full View's "Spending Transactions") and adding them
+//! to the ledger. See MECHANICS.md, "Import".
 //!
 //! The work is split in three: `parse` turns the file's text into rows,
 //! `Plan::build` works out what an import would do (which accounts to make,
@@ -98,6 +99,8 @@ struct Columns {
     date: Option<usize>,
     payee: Option<usize>,
     category: Option<usize>,
+    /// Fidelity Full View: a more specific category, kept as "Category:Subcategory".
+    subcategory: Option<usize>,
     amount: Option<usize>,
     account: Option<usize>,
     memo: Option<usize>,
@@ -117,6 +120,7 @@ impl Columns {
                 "date" => &mut c.date,
                 "payee" | "payee/security" | "payee / security" | "description" | "name" => &mut c.payee,
                 "category" => &mut c.category,
+                "subcategory" | "sub-category" | "sub category" => &mut c.subcategory,
                 "amount" => &mut c.amount,
                 "account" | "account name" => &mut c.account,
                 "memo" | "notes" | "memo/notes" => &mut c.memo,
@@ -200,12 +204,26 @@ pub enum DateFormat {
     MonthDayYear2,
     MonthDayYear4,
     DayMonYear,
+    /// "Dec-03-2026", as Fidelity Full View writes dates.
+    MonDayYear,
     IsoDash,
     IsoSlash,
 }
 
-pub const DATE_FORMATS: [DateFormat; 5] =
-    [DateFormat::MonthDayYear2, DateFormat::MonthDayYear4, DateFormat::DayMonYear, DateFormat::IsoDash, DateFormat::IsoSlash];
+pub const DATE_FORMATS: [DateFormat; 6] = [
+    DateFormat::MonthDayYear2,
+    DateFormat::MonthDayYear4,
+    DateFormat::DayMonYear,
+    DateFormat::MonDayYear,
+    DateFormat::IsoDash,
+    DateFormat::IsoSlash,
+];
+
+const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+fn month(s: &str) -> Option<u32> {
+    MONTHS.iter().position(|x| x.eq_ignore_ascii_case(s)).map(|m| m as u32 + 1)
+}
 
 /// A "yy" year as a date formatter reads it: two digits land within the 80 years
 /// before and 20 after today (the formatter's default; Quicken sets no other);
@@ -245,9 +263,12 @@ impl DateFormat {
             DateFormat::DayMonYear => {
                 let p: Vec<&str> = s.split('-').collect();
                 let [d, mon, y] = p.as_slice() else { return None };
-                const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-                let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(mon))? as u32 + 1;
-                NaiveDate::from_ymd_opt(year_yy(y)?, m, num(d)?)
+                NaiveDate::from_ymd_opt(year_yy(y)?, month(mon)?, num(d)?)
+            }
+            DateFormat::MonDayYear => {
+                let p: Vec<&str> = s.split('-').collect();
+                let [mon, d, y] = p.as_slice() else { return None };
+                NaiveDate::from_ymd_opt(year_yy(y)?, month(mon)?, num(d)?)
             }
             DateFormat::IsoDash | DateFormat::IsoSlash => {
                 let sep = if self == DateFormat::IsoDash { '-' } else { '/' };
@@ -267,6 +288,19 @@ impl DateFormat {
 /// q_stringByTrimmingAndCoalescingWhitespace).
 fn tidy(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The last digits of an account number at the end of its name, as banks and
+/// Fidelity Full View write them: "PRIME CHECKING ...1840",
+/// "American Express Cards(***4004)", "Card x1234".
+fn mask_in_name(name: &str) -> Option<String> {
+    let s = name.trim().trim_end_matches(')').trim_end();
+    let digits: String = s.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
+    if !(3..=5).contains(&digits.len()) {
+        return None;
+    }
+    let before = s[..s.len() - digits.len()].chars().last()?;
+    matches!(before, '.' | '*' | 'x' | 'X' | '#').then_some(digits)
 }
 
 /// Reads the whole file. `fallback_account` names the account when the file
@@ -355,14 +389,26 @@ pub fn parse(text: &str, fallback_account: &str) -> Result<Parsed, String> {
             Cleared::No
         };
         let mut category = get(r, cols.category);
-        if category.eq_ignore_ascii_case("uncategorized") {
+        if category.eq_ignore_ascii_case("uncategorized") || category.eq_ignore_ascii_case("unknown") {
             category.clear();
+        }
+        let sub = get(r, cols.subcategory).replace(':', " ");
+        if !category.is_empty() && !sub.is_empty() && !sub.eq_ignore_ascii_case(&category) && !sub.eq_ignore_ascii_case("unknown") {
+            category = format!("{category}:{sub}");
+        }
+        // Fidelity Full View marks money moved between your own accounts with
+        // the type Transfer (or Saving); Checken calls that a Transfer, so it
+        // stays out of spending and income and pairs with its other side.
+        let kind = get(r, cols.kind).to_lowercase();
+        if kind == "transfer" || kind == "saving" {
+            category = "Transfer".into();
         }
         rows.push(CsvRow { date, payee: get(r, cols.payee), category, amount, account, memo, number: get(r, cols.number), cleared });
     }
     if rows.is_empty() {
         return Err("No data rows were found in the provided file.".into());
     }
+    let masks: BTreeMap<String, String> = accounts.iter().filter_map(|a| mask_in_name(a).map(|m| (a.clone(), m))).collect();
     Ok(Parsed {
         rows,
         skipped,
@@ -371,8 +417,17 @@ pub fn parse(text: &str, fallback_account: &str) -> Result<Parsed, String> {
         accounts,
         date_format: format.unwrap_or(DateFormat::MonthDayYear2),
         account_kinds: BTreeMap::new(),
-        masks: BTreeMap::new(),
+        masks,
         synthetic_openings: Default::default(),
+    })
+}
+
+/// A Fidelity Full View export: its header has Subcategory, Type and
+/// Modifications columns (and it usually starts "Spending Transactions").
+pub fn looks_like_fidelity(text: &str) -> bool {
+    csv_records(text).iter().take(10).any(|r| {
+        let n: Vec<String> = r.iter().map(|x| x.trim().to_lowercase()).collect();
+        ["subcategory", "type", "modifications", "date", "amount"].iter().all(|w| n.iter().any(|x| x == w))
     })
 }
 
@@ -743,6 +798,33 @@ mod tests {
         let bad_amount = "Date,Payee,Amount\n1/2/2026,A,abc\n";
         assert!(parse(bad_amount, "X").unwrap_err().contains("123.45"));
         assert!(parse("Payee,Amount\nA,1\n", "X").unwrap_err().contains("header"));
+    }
+
+    #[test]
+    fn reads_fidelity_full_view() {
+        let text = "\"Spending Transactions\"\r\n\
+\"Description\",\"Date\",\"Category\",\"Subcategory\",\"Type\",\"Account\",\"Amount\",\"Modifications\"\r\n\
+\"FID BKG SVC LLC\",\"Dec-03-2026\",\"Transfers\",\"Money transfer\",\"TRANSFER\",\"PRIME CHECKING ...1840\",\"100.00\",\"\"\r\n\
+\"AMAZON WEB SERVICES\",\"Jan-01-2026\",\"Entertainment\",\"Streaming & subscriptions\",\"EXPENSE\",\"American Express Cards(***4004)\",\"-0.49\",\"Rule\"\r\n\
+\"D J WSJ NJ\",\"Jan-01-2026\",\"Food\",\"Restaurants, convenience & coffee\",\"EXPENSE\",\"American Express Cards(***1008)\",\"-4.00\",\"Rule\"\r\n\
+\"PAYMENT\",\"Jan-01-2026\",\"Transfers\",\"Money transfer\",\"TRANSFER\",\"MORTGAGE ...8925\",\"200.28\",\"\"\r\n\
+\r\n\"DATA GLOSSARY:\"\r\n\"\"\"Date\"\": Represents the date of the transaction.\"\r\n\"Date downloaded 12/05/2026  8:10 AM\"\r\n\"1099065.3.0\"\r\n";
+        let p = parse(text, "X").unwrap();
+        assert_eq!(p.rows.len(), 4);
+        assert_eq!(p.date_format, DateFormat::MonDayYear);
+        assert_eq!(p.rows[0].date, NaiveDate::from_ymd_opt(2026, 12, 3).unwrap());
+        assert_eq!(p.rows[0].category, "Transfer");
+        assert_eq!(p.rows[1].category, "Entertainment:Streaming & subscriptions");
+        assert_eq!(p.rows[2].category, "Food:Restaurants, convenience & coffee");
+        assert_eq!(p.rows[1].amount, -0.49);
+        assert_eq!(p.accounts.len(), 4);
+        assert_eq!(p.masks.get("PRIME CHECKING ...1840").map(String::as_str), Some("1840"));
+        assert_eq!(p.masks.get("American Express Cards(***4004)").map(String::as_str), Some("4004"));
+        assert_eq!(guess_kind("American Express Cards(***4004)", None), AccountKind::CreditCard);
+        assert_eq!(guess_kind("MORTGAGE ...8925", None), AccountKind::Loan);
+        assert_eq!(mask_in_name("Checking 1234"), None);
+        assert!(looks_like_fidelity(text));
+        assert!(!looks_like_fidelity(SAMPLE));
     }
 
     const SAMPLE: &str = "\u{feff}Checking Report Created: 2026-11-21 09:45:54 -0800\n,\nFilter Criteria:,All Dates\n,All Checking Accounts\n,\n\

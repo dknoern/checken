@@ -17,6 +17,8 @@ pub struct PendingImport {
 pub enum Source {
     Quicken,
     Mint,
+    /// Fidelity Full View's "Spending Transactions" CSV.
+    Fidelity,
     /// A bank download file: Quicken's QFX (Web Connect) or OFX.
     BankFile,
 }
@@ -44,6 +46,7 @@ impl App {
         let title = match source {
             Source::Quicken => "Import Quicken CSV File",
             Source::Mint => "Import Mint.com File",
+            Source::Fidelity => "Import Fidelity Full View File",
             Source::BankFile => "Import Bank or Brokerage File (QFX, OFX)",
         };
         let dialog = rfd::FileDialog::new().set_title(title).set_directory(super::filemenu::documents_dir());
@@ -70,7 +73,13 @@ impl App {
         let fallback = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
         // A bank file is read as one whatever menu item opened it.
         let bank_file = matches!(source, Source::BankFile) || crate::qfx::looks_like_ofx(&text);
-        let source = if bank_file { Source::BankFile } else { source };
+        let source = if bank_file {
+            Source::BankFile
+        } else if import::looks_like_fidelity(&text) {
+            Source::Fidelity
+        } else {
+            source
+        };
         let parsed = if bank_file { crate::qfx::parse(&text) } else { import::parse(&text, &fallback) };
         match parsed {
             Ok(mut parsed) => {
@@ -88,6 +97,7 @@ impl App {
                 let title = match source {
                     Source::Quicken => "Import Quicken CSV File",
                     Source::Mint => "Import Mint.com File",
+                    Source::Fidelity => "Import Fidelity Full View File",
                     Source::BankFile => "Import Bank File (QFX, OFX)",
                 };
                 self.pending_import = Some(PendingImport { file, parsed, targets, plan, title });

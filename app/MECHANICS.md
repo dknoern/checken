@@ -45,6 +45,14 @@ file.", "No data rows were found in the provided file."
 - **Columns**: Date, Payee, FI Payee (not imported), Amount, Transaction Type, Category,
   Account, Tags, Notes (0x187efc0). Checken also accepts Mint's Description/Account Name/Labels
   and an export's Scheduled, Split, Check #, Status, Memo. *(Checken extension)*
+- **Fidelity Full View** (File > Import > Fidelity Full View File (CSV)…, or any CSV whose header
+  has Subcategory, Type and Modifications): the "Spending Transactions" export. Dates like
+  `Dec-03-2026` (`MMM-dd-yyyy`, tried after `d-MMM-yy`); Category + Subcategory become
+  `Category:Subcategory`; Type TRANSFER or SAVING makes the category `Transfer` (so it stays out
+  of spending/income and pairs with its other side); category "Unknown" is left blank; the
+  glossary and notes below the rows are skipped. Account names keep Fidelity's text, and their
+  last digits (`...1840`, `(***4004)`) are matched against existing accounts like a bank file's.
+  Amounts are already signed (spending negative). *(Checken extension)*
 - **Text**: every value is trimmed and runs of whitespace are made one space (0x1828c30).
 - **Dates** (0x673d98): try `M/d/yy`, `M/d/yyyy`, `d-MMM-yy`, `yyyy-MM-dd`, `yyyy/MM/dd` in
   that order on the first data row, use the first that works for every row, in UTC. A row the

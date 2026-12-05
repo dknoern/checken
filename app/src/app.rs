@@ -394,6 +394,10 @@ impl App {
                 ui.close();
                 self.choose_import(importer::Source::Mint);
             }
+            if ui.button("Import Fidelity Full View File (CSV)…").clicked() {
+                ui.close();
+                self.choose_import(importer::Source::Fidelity);
+            }
             if ui.button("Import Bank File (QFX, OFX)…").clicked() {
                 ui.close();
                 self.choose_import(importer::Source::BankFile);

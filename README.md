@@ -32,7 +32,7 @@
   you get close to (or over) the limit.
 - **Reports** — saved reports plus standard ones (Budget, Summary, Comparison, Net Worth), with
   charts, details, printing and export.
-- **Import** — Quicken CSV exports, Mint.com CSV files, and bank or brokerage QFX/OFX downloads,
+- **Import** — Quicken CSV exports, Mint.com and Fidelity Full View CSV files, and bank or brokerage QFX/OFX downloads,
   with a preview and a duplicate check before anything is added.
 - **Bank connections (optional)** — download new transactions straight from your bank through
   [Plaid](https://plaid.com), using a small server you run yourself.
@@ -86,6 +86,7 @@ On Windows and Linux the same commands are in the **⋯** menu at the top of the
   "Quicken" or "Money" downloads.
 - **Quicken CSV File…** — a transaction export from Quicken for Mac.
 - **Mint.com File (CSV)…** — Mint's transaction export.
+- **Fidelity Full View File (CSV)…** — the "Spending Transactions" download from Fidelity Full View.
 
 Checken shows a preview first: which accounts the transactions go into (new or existing), how
 many are new, and which look like duplicates. Nothing changes until you confirm, and a safety
