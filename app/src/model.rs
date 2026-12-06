@@ -299,9 +299,146 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
 }
 
 pub fn data_path() -> PathBuf {
+    // CHECKEN_DATA_DIR puts the data somewhere else (for developers testing
+    // without touching their real data).
+    if let Some(dir) = std::env::var_os("CHECKEN_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir).join("ledger.json");
+    }
     let home = home_dir();
     let dir = if cfg!(target_os = "macos") { home.join("Library/Application Support/Checken") } else { home.join(".checken") };
     dir.join("ledger.json")
+}
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set when the data file couldn't be unlocked: nothing is saved over it.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+/// Something the person should know about loading or saving, shown once.
+static NOTE: Mutex<Option<String>> = Mutex::new(None);
+/// Whether the "saved without encryption" note was already given.
+static PLAIN_NOTED: AtomicBool = AtomicBool::new(false);
+
+fn set_note(text: String) {
+    *NOTE.lock().unwrap() = Some(text);
+}
+
+/// A message about loading or saving the data (couldn't unlock it, saved
+/// without encryption...), once.
+pub fn take_note() -> Option<String> {
+    NOTE.lock().unwrap().take()
+}
+
+/// Moves a data file that couldn't be unlocked aside as "ledger (locked)
+/// <time>.json", so Purge or Restore can start a new one without losing it,
+/// and lets Checken save again.
+pub fn set_aside_locked_file() {
+    if LOCKED.swap(false, Ordering::SeqCst) {
+        let path = data_path();
+        let stamp = Local::now().format("%Y-%m-%d %H%M%S");
+        let _ = std::fs::rename(&path, path.with_file_name(format!("ledger (locked) {stamp}.json")));
+    }
+}
+
+/// Whether the data file is locked (couldn't be unlocked, so it's left alone).
+pub fn data_locked() -> bool {
+    LOCKED.load(Ordering::SeqCst)
+}
+
+/// Why a file couldn't be read as a Checken ledger.
+#[derive(Debug)]
+pub enum ReadError {
+    /// It's password-protected and no (or the wrong) password was given.
+    NeedsPassword,
+    WrongPassword,
+    /// It couldn't be opened or isn't a Checken file.
+    Other(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::NeedsPassword => write!(f, "it's protected with a password"),
+            ReadError::WrongPassword => write!(f, "that password doesn't open it"),
+            ReadError::Other(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// Writes `text` to `path` through a temporary file only the person can read.
+fn write_atomic(path: &std::path::Path, text: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    write_private(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// The ledger's JSON, encrypted with this computer's key. If the system's
+/// password store can't be used, the plain JSON (with a note saying so,
+/// once), so the person's work is never lost for want of a key.
+fn sealed_or_plain(l: &Ledger) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(l).map_err(|e| e.to_string())?;
+    match crate::vault::seal_with_store(text.as_bytes()) {
+        Ok(sealed) => Ok(sealed),
+        Err(e) => {
+            if !PLAIN_NOTED.swap(true, Ordering::SeqCst) {
+                set_note(format!(
+                    "Your data is saved without encryption: the {} couldn't be used ({e}).",
+                    crate::vault::store_name()
+                ));
+            }
+            Ok(text)
+        }
+    }
+}
+
+/// Reads a ledger from a file: plain JSON, encrypted with this computer's
+/// key, or protected with a password (which must be given).
+pub fn read_ledger_file(path: &std::path::Path, password: Option<&str>) -> Result<Ledger, ReadError> {
+    let text = std::fs::read_to_string(path).map_err(|e| ReadError::Other(e.to_string()))?;
+    ledger_from_text(&text, password)
+}
+
+pub fn ledger_from_text(text: &str, password: Option<&str>) -> Result<Ledger, ReadError> {
+    use crate::vault::{KeySource, OpenError};
+    let plain = match crate::vault::key_source(text) {
+        None => text.as_bytes().to_vec(),
+        Some(KeySource::Keychain) => crate::vault::open_with_store(text).map_err(|e| ReadError::Other(format!("Checken couldn't open it: {e}")))?,
+        Some(KeySource::Password) => match password {
+            None => return Err(ReadError::NeedsPassword),
+            Some(p) => crate::vault::open_with_password(text, p).map_err(|e| match e {
+                OpenError::WrongPassword => ReadError::WrongPassword,
+                e => ReadError::Other(format!("Checken couldn't open it: {e}")),
+            })?,
+        },
+    };
+    let mut l: Ledger = serde_json::from_slice(&plain).map_err(|_| ReadError::Other("it isn't a Checken backup".into()))?;
+    l.normalize_categories();
+    Ok(l)
+}
+
+/// Encrypts the plain copies an older Checken kept in the data folder
+/// ("ledger before import ….json" and the like), so no readable copy is
+/// left beside the encrypted data file.
+fn encrypt_old_copies(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("ledger") || !name.ends_with(".json") || name == "ledger.json" {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if crate::vault::key_source(&text).is_some() {
+            continue;
+        }
+        let Ok(l) = serde_json::from_str::<Ledger>(&text) else { continue };
+        if let Ok(sealed) = crate::vault::seal_with_store(serde_json::to_string_pretty(&l).unwrap_or_default().as_bytes()) {
+            let _ = write_atomic(&path, sealed.as_bytes());
+        }
+    }
 }
 
 impl Ledger {
@@ -311,15 +448,59 @@ impl Ledger {
     /// "Pocket Ledger" folder: that data was carried over when the app was
     /// renamed.
     ///
-    /// A data file that can't be read is set aside as "ledger (couldn't be
+    /// The file is encrypted with this computer's key (see vault.rs). A plain
+    /// file from an older Checken is read and saved again encrypted at once.
+    /// An encrypted file that can't be unlocked (the key is missing or was
+    /// refused) is left exactly as it is: Checken starts empty and saves
+    /// nothing until it's opened again with the key.
+    ///
+    /// A plain file that can't be read is set aside as "ledger (couldn't be
     /// read) <time>.json" before starting fresh, so a later save can never
     /// overwrite it. `may_write` is false for screenshot runs, which change
-    /// nothing on disk.
+    /// nothing on disk and never use the password store (an encrypted file
+    /// shows the sample data instead).
     pub fn load_with(may_write: bool) -> Ledger {
+        use crate::vault::KeySource;
         let path = data_path();
-        let mut l = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Ledger>(&text) {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            let mut l = Ledger::sample();
+            l.normalize_categories();
+            return l;
+        };
+        let mut l = match crate::vault::key_source(&text) {
+            Some(KeySource::Keychain) if !may_write => Ledger::sample(),
+            Some(KeySource::Keychain) => match ledger_from_text(&text, None) {
                 Ok(l) => l,
+                Err(e) => {
+                    LOCKED.store(true, Ordering::SeqCst);
+                    set_note(format!(
+                        "Checken couldn't unlock your data and left it untouched: {e}. Quit Checken and open it again{}.",
+                        if cfg!(target_os = "macos") { " (if the Mac asks for the Keychain, choose Always Allow)" } else { "" }
+                    ));
+                    Ledger::starter()
+                }
+            },
+            Some(KeySource::Password) => {
+                if may_write {
+                    LOCKED.store(true, Ordering::SeqCst);
+                    set_note("Your data file is a password-protected backup. Use File > Restore from Backup to open it; nothing was changed.".into());
+                }
+                Ledger::starter()
+            }
+            None => match serde_json::from_str::<Ledger>(&text) {
+                Ok(l) => {
+                    if may_write {
+                        // Saved again below, encrypted; older plain copies too.
+                        let mut l = l;
+                        l.normalize_categories();
+                        let _ = l.save();
+                        if let Some(dir) = path.parent() {
+                            encrypt_old_copies(dir);
+                        }
+                        return l;
+                    }
+                    l
+                }
                 Err(_) => {
                     if may_write {
                         let stamp = Local::now().format("%Y-%m-%d %H%M%S");
@@ -328,7 +509,6 @@ impl Ledger {
                     Ledger::sample()
                 }
             },
-            Err(_) => Ledger::sample(),
         };
         l.normalize_categories();
         l
@@ -345,25 +525,24 @@ impl Ledger {
         Ledger { categories: s.categories, reports: s.reports, next_id: s.next_id, ..Default::default() }
     }
 
+    /// Saves the data file, encrypted with this computer's key.
     pub fn save(&self) -> Result<(), String> {
+        if data_locked() {
+            return Err("your data file couldn't be unlocked, so Checken isn't saving over it".into());
+        }
         let path = data_path();
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
         }
-        self.save_to(&path)
+        write_atomic(&path, sealed_or_plain(self)?.as_bytes())
     }
 
-    /// Writes the whole ledger to a file, via a temporary file so a failed
-    /// write never leaves half a file behind. The file can be read only by
-    /// the person (0600 on Mac and Linux).
+    /// Writes the whole ledger to a file as plain JSON, via a temporary file
+    /// so a failed write never leaves half a file behind. The file can be
+    /// read only by the person (0600 on Mac and Linux).
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        write_private(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        write_atomic(path, text.as_bytes())
     }
 
     /// The ledger as a backup keeps it: everything except this computer's
@@ -377,9 +556,24 @@ impl Ledger {
         l
     }
 
-    /// Saves a backup copy (see `for_backup`).
-    pub fn save_backup_to(&self, path: &std::path::Path) -> Result<(), String> {
-        self.for_backup().save_to(path)
+    /// Saves a backup copy (see `for_backup`): protected with `password`
+    /// when one is given (it opens on any computer with the password),
+    /// plain JSON otherwise.
+    pub fn save_backup_to(&self, path: &std::path::Path, password: Option<&str>) -> Result<(), String> {
+        let b = self.for_backup();
+        match password.filter(|p| !p.is_empty()) {
+            Some(pw) => {
+                let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())?;
+                write_atomic(path, crate::vault::seal_with_password(text.as_bytes(), pw)?.as_bytes())
+            }
+            None => b.save_to(path),
+        }
+    }
+
+    /// Saves a safety copy beside the data file (before an import, a
+    /// restore...), encrypted with this computer's key like the data file.
+    pub fn save_safety_to(&self, path: &std::path::Path) -> Result<(), String> {
+        write_atomic(path, sealed_or_plain(&self.for_backup())?.as_bytes())
     }
 
     pub fn new_id(&mut self) -> u64 {
@@ -850,7 +1044,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("checken-perm-test-{}", std::process::id()));
         private_dir(&dir).unwrap();
         let path = dir.join("backup.json");
-        l.save_backup_to(&path).unwrap();
+        l.save_backup_to(&path, None).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("secret-key") && !text.contains("example.invalid"));
         #[cfg(unix)]

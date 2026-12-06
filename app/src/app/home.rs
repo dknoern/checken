@@ -1,102 +1,902 @@
-//! The Home screen: net worth, this month at a glance, recent activity.
+//! The Home screen: a dashboard of cards on a light grey page, laid out the
+//! way Quicken's is (Budget, Income & Expense, Net Worth; Spending by
+//! Category and Recent Transactions; Account Balances, Top Spending Payees
+//! and Uncategorized Transactions). The cards aren't configurable yet.
+//!
+//! Recent Transactions can be searched, sorted by clicking a column heading
+//! (click again to reverse) and scrolled through every transaction in the
+//! chosen period; only the lines on screen are drawn, so long lists stay quick.
 
 use super::*;
+use chrono::Datelike;
+use egui::{Align2, FontId, Pos2, Rect, Sense, StrokeKind, UiBuilder, pos2, vec2};
+
+/// The dashboard's page colour, behind the white cards.
+pub const DASH_BG: Color32 = Color32::from_rgb(0xf2, 0xf3, 0xf5);
+const CARD_LINE: Color32 = Color32::from_rgb(0xdc, 0xde, 0xe2);
+const GAP: f32 = 14.0;
+const PILL_BG: Color32 = Color32::from_rgb(0xe9, 0xf1, 0xfb);
+const PILL_FG: Color32 = Color32::from_rgb(0x2f, 0x76, 0xc5);
+const INCOME_BAR: Color32 = Color32::from_rgb(0x5b, 0x8d, 0xbd);
+const EXPENSE_BAR: Color32 = Color32::from_rgb(0xa9, 0xca, 0xea);
+const PAYEE_BAR: Color32 = Color32::from_rgb(0x2f, 0x5f, 0xb3);
+
+/// The column Recent Transactions is sorted by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecentSort {
+    Date,
+    Payee,
+    Category,
+    Account,
+    Amount,
+}
+
+impl RecentSort {
+    fn label(self) -> &'static str {
+        match self {
+            RecentSort::Date => "DATE",
+            RecentSort::Payee => "PAYEE",
+            RecentSort::Category => "CATEGORY",
+            RecentSort::Account => "ACCOUNT",
+            RecentSort::Amount => "AMOUNT",
+        }
+    }
+    /// Dates start newest first; everything else starts A–Z / smallest first.
+    fn starts_descending(self) -> bool {
+        self == RecentSort::Date
+    }
+}
+
+/// How far back Recent Transactions looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecentPeriod {
+    Last30,
+    Last90,
+    ThisYear,
+    Last12Months,
+    All,
+}
+
+impl RecentPeriod {
+    const ALL: [RecentPeriod; 5] =
+        [RecentPeriod::Last30, RecentPeriod::Last90, RecentPeriod::ThisYear, RecentPeriod::Last12Months, RecentPeriod::All];
+    fn label(self) -> &'static str {
+        match self {
+            RecentPeriod::Last30 => "Last 30 Days",
+            RecentPeriod::Last90 => "Last 90 Days",
+            RecentPeriod::ThisYear => "This Year",
+            RecentPeriod::Last12Months => "Last 12 Months",
+            RecentPeriod::All => "All Dates",
+        }
+    }
+    fn start(self, t: NaiveDate) -> Option<NaiveDate> {
+        match self {
+            RecentPeriod::Last30 => Some(t - chrono::Days::new(29)),
+            RecentPeriod::Last90 => Some(t - chrono::Days::new(89)),
+            RecentPeriod::ThisYear => NaiveDate::from_ymd_opt(t.year(), 1, 1),
+            RecentPeriod::Last12Months => Some(t - chrono::Months::new(12)),
+            RecentPeriod::All => None,
+        }
+    }
+}
+
+/// What the Recent Transactions card remembers between frames.
+pub struct HomeState {
+    pub search: String,
+    pub sort: (RecentSort, bool),
+    pub period: RecentPeriod,
+}
+
+impl Default for HomeState {
+    /// Newest first over the last 90 days, as Quicken's card opens.
+    /// CHECKEN_HOME_SORT=<date|payee|category|account|amount>[-up|-down],
+    /// CHECKEN_HOME_SEARCH=<text> and CHECKEN_HOME_PERIOD=<30|90|year|12|all>
+    /// set it for checks.
+    fn default() -> Self {
+        let sort = match std::env::var("CHECKEN_HOME_SORT") {
+            Ok(v) => {
+                let v = v.to_lowercase();
+                let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+                let col = match name {
+                    "payee" => RecentSort::Payee,
+                    "category" => RecentSort::Category,
+                    "account" => RecentSort::Account,
+                    "amount" => RecentSort::Amount,
+                    _ => RecentSort::Date,
+                };
+                (col, dir.map_or(col.starts_descending(), |d| d == "down"))
+            }
+            Err(_) => (RecentSort::Date, true),
+        };
+        let period = match std::env::var("CHECKEN_HOME_PERIOD").as_deref() {
+            Ok("30") => RecentPeriod::Last30,
+            Ok("year") => RecentPeriod::ThisYear,
+            Ok("12") => RecentPeriod::Last12Months,
+            Ok("all") => RecentPeriod::All,
+            _ => RecentPeriod::Last90,
+        };
+        HomeState { search: std::env::var("CHECKEN_HOME_SEARCH").unwrap_or_default(), sort, period }
+    }
+}
+
+/// Where a click on the dashboard leads.
+enum Nav {
+    View(View),
+    Account(u32),
+    Txn(u32, u64),
+}
+
+#[derive(Clone, Copy)]
+enum Card {
+    Budget,
+    IncomeExpense,
+    NetWorth,
+    Spending,
+    Recent,
+    Balances,
+    Payees,
+    Uncategorized,
+}
+
+impl Card {
+    const ORDER: [Card; 8] = [
+        Card::Budget,
+        Card::IncomeExpense,
+        Card::NetWorth,
+        Card::Spending,
+        Card::Recent,
+        Card::Balances,
+        Card::Payees,
+        Card::Uncategorized,
+    ];
+    fn height(self) -> f32 {
+        match self {
+            Card::Budget | Card::IncomeExpense | Card::NetWorth => 300.0,
+            Card::Spending | Card::Recent => 420.0,
+            _ => 330.0,
+        }
+    }
+    fn span(self) -> usize {
+        if matches!(self, Card::Recent) { 2 } else { 1 }
+    }
+}
 
 impl App {
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
-        let t = today();
-        let (m0, m1) = (first_of_month(t), last_of_month(t));
-        let nw = self.ledger.net_worth_at(None);
-        page_title(ui, "Home", &t.format("%A, %B %-d, %Y").to_string(), Some(("Net Worth", money(nw), amount_color(nw))));
-        ui.add_space(12.0);
-        let actual = self.ledger.actuals(m0, m1);
-        let is_income = |c: &str| self.ledger.category_kind(c) == Some(CatKind::Income);
-        let income: f64 = actual.iter().filter(|(c, _)| is_income(c)).map(|(_, v)| v).sum();
-        let spent: f64 = actual.iter().filter(|(c, _)| !is_income(c)).map(|(_, v)| v).sum();
-        let planned: f64 = self
-            .ledger
-            .categories
-            .iter()
-            .filter(|c| c.kind == CatKind::Expense)
-            .map(|c| self.ledger.budgeted(&c.name, m0, m1))
-            .sum();
-        let nw = self.ledger.net_worth_at(None);
-        let nw_prev = self.ledger.net_worth_at(Some(m0 - chrono::Days::new(1)));
-        let left = planned - spent;
-        card_row(
-            ui,
-            &[
-                ("Net worth", money(nw), amount_color(nw), format!("{} since last month", signed_money(nw - nw_prev))),
-                ("Income this month", money(income), GREEN, format!("{} so far", t.format("%B"))),
-                ("Spending this month", money(spent), RED, format!("of {} budgeted", money(planned))),
-                (
-                    "Left to spend",
-                    money(left),
-                    if left < 0.0 { RED } else { ACCENT },
-                    if left < 0.0 { "over budget".into() } else { "remaining in budget".into() },
-                ),
-            ],
-        );
-        ui.add_space(14.0);
-        let mut goto: Option<View> = None;
-        let mut goto_acct: Option<u32> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.columns(2, |cols| {
-                panel(&mut cols[0], "Where the money went this month", |ui| {
-                    // By top category, subcategories included.
-                    let mut rows: Vec<(String, f64)> = reports::top_totals(&actual)
-                        .iter()
-                        .filter(|(c, v)| !is_income(c) && **v > 0.0)
-                        .map(|(c, v)| (if c.is_empty() { "Uncategorized".into() } else { c.clone() }, *v))
-                        .collect();
-                    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    rows.truncate(8);
-                    if rows.is_empty() {
-                        ui.label(RichText::new("No spending yet this month.").color(MUTED));
-                    }
-                    hbars(ui, &rows, RED);
-                    ui.add_space(6.0);
-                    if ui.link("Open the budget").clicked() {
-                        goto = Some(View::Budget);
-                    }
-                });
-                panel(&mut cols[1], "Account balances", |ui| {
-                    egui::Grid::new("home_bal").num_columns(3).spacing([16.0, 6.0]).striped(true).show(ui, |ui| {
-                        for a in self.ledger.accounts.iter().filter(|a| !a.closed) {
-                            if ui.link(&a.name).clicked() {
-                                goto_acct = Some(a.id);
-                            }
-                            ui.label(RichText::new(a.kind.label()).color(MUTED));
-                            let b = self.ledger.balance(a.id);
-                            ui.label(RichText::new(money(b)).color(amount_color(b)));
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            ui.add_space(14.0);
-            panel(ui, "Recent transactions", |ui| {
-                let mut idx: Vec<usize> = (0..self.ledger.transactions.len()).collect();
-                idx.sort_by_key(|&i| std::cmp::Reverse((self.ledger.transactions[i].date, self.ledger.transactions[i].id)));
-                egui::Grid::new("recent").num_columns(5).spacing([28.0, 5.0]).striped(true).min_col_width(60.0).show(ui, |ui| {
-                    for i in idx.into_iter().take(10) {
-                        let t = &self.ledger.transactions[i];
-                        ui.label(fmt_date(t.date));
-                        ui.label(&t.payee);
-                        ui.label(RichText::new(self.category_text(t, t.account)).color(MUTED));
-                        ui.label(RichText::new(self.ledger.account_name(t.account)).color(MUTED));
-                        let c = if t.amount >= 0.0 { GREEN } else { Color32::from_gray(35) };
-                        ui.label(RichText::new(money(t.amount)).color(c));
-                        ui.end_row();
-                    }
-                });
+        // The tab strip, as Quicken's dashboard has.
+        ui.horizontal(|ui| {
+            tab_pill(ui, "Dashboard", true);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(today().format("%A, %B %-d, %Y").to_string()).color(MUTED));
             });
         });
-        if let Some(v) = goto {
-            self.go(v);
-        }
-        if let Some(a) = goto_acct {
-            self.open_register(Some(a));
+        ui.add_space(10.0);
+        let mut nav: Option<Nav> = None;
+        egui::ScrollArea::vertical().id_salt("dashboard").auto_shrink([false, false]).show(ui, |ui| {
+            let width = ui.available_width() - 4.0;
+            let cols = if width >= 860.0 {
+                3
+            } else if width >= 560.0 {
+                2
+            } else {
+                1
+            };
+            let col_w = (width - GAP * (cols as f32 - 1.0)) / cols as f32;
+            // Lay the cards out in rows, left to right.
+            let mut rows: Vec<Vec<Card>> = vec![Vec::new()];
+            let mut used = 0;
+            for c in Card::ORDER {
+                let span = c.span().min(cols);
+                if used + span > cols {
+                    rows.push(Vec::new());
+                    used = 0;
+                }
+                rows.last_mut().unwrap().push(c);
+                used += span;
+            }
+            for row in rows {
+                let h = row.iter().map(|c| c.height()).fold(0.0, f32::max);
+                let (row_rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+                let mut x = row_rect.left();
+                for c in row {
+                    let span = c.span().min(cols) as f32;
+                    let w = col_w * span + GAP * (span - 1.0);
+                    let rect = Rect::from_min_size(pos2(x, row_rect.top()), vec2(w, h));
+                    if let Some(n) = self.dash_card(ui, c, rect) {
+                        nav = Some(n);
+                    }
+                    x += w + GAP;
+                }
+                ui.add_space(GAP - ui.spacing().item_spacing.y);
+            }
+        });
+        match nav {
+            Some(Nav::View(v)) => self.go(v),
+            Some(Nav::Account(a)) => self.open_register(Some(a)),
+            Some(Nav::Txn(a, id)) => {
+                self.open_register(Some(a));
+                // Make sure the line is in the register's date range.
+                if let Some(t) = self.ledger.transactions.iter().find(|t| t.id == id)
+                    && t.date.year() != today().year()
+                {
+                    self.date_filter = register::DateFilter::All;
+                }
+                self.selected = Some(id);
+                self.selected_acct = Some(a);
+            }
+            None => {}
         }
     }
+
+    fn dash_card(&mut self, ui: &mut egui::Ui, card: Card, rect: Rect) -> Option<Nav> {
+        match card {
+            Card::Budget => self.budget_card(ui, rect),
+            Card::IncomeExpense => self.income_expense_card(ui, rect),
+            Card::NetWorth => self.net_worth_card(ui, rect),
+            Card::Spending => self.spending_card(ui, rect),
+            Card::Recent => self.recent_card(ui, rect),
+            Card::Balances => self.balances_card(ui, rect),
+            Card::Payees => self.payees_card(ui, rect),
+            Card::Uncategorized => self.uncategorized_card(ui, rect),
+        }
+    }
+
+    fn is_income_cat(&self, c: &str) -> bool {
+        self.ledger.category_kind(c) == Some(CatKind::Income)
+    }
+
+    /// Income and spending between two dates (both positive).
+    fn income_spending(&self, from: NaiveDate, to: NaiveDate) -> (f64, f64) {
+        let actual = self.ledger.actuals(from, to);
+        let income = actual.iter().filter(|(c, _)| self.is_income_cat(c)).map(|(_, v)| v).sum();
+        let spent = actual.iter().filter(|(c, _)| !self.is_income_cat(c)).map(|(_, v)| v).sum();
+        (income, spent)
+    }
+
+    fn budget_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let t = today();
+        let (m0, m1) = (first_of_month(t), last_of_month(t));
+        let (shell, body) = card_shell(ui, rect, "Budget", &t.format("%B %Y").to_string());
+        let mut nav = None;
+        let mut head = child(ui, shell, "budget_head", Layout::right_to_left(Align::Center));
+        if head.link(RichText::new("View Budget").size(13.0)).clicked() {
+            nav = Some(Nav::View(View::Budget));
+        }
+        let (income, spent) = self.income_spending(m0, m1);
+        let plan = |kind: CatKind| -> f64 {
+            self.ledger.categories.iter().filter(|c| c.kind == kind).map(|c| self.ledger.budgeted(&c.name, m0, m1)).sum()
+        };
+        let (plan_in, plan_out) = (plan(CatKind::Income), plan(CatKind::Expense));
+        let mut b = child(ui, body, "budget_body", Layout::top_down(Align::Min));
+        b.add_space(4.0);
+        budget_bar(&mut b, "Budgeted Income", plan_in, income, GREEN_BAR, true);
+        b.add_space(14.0);
+        budget_bar(&mut b, "Budgeted Expenses", plan_out, spent, if spent > plan_out + 0.004 { RED_BAR } else { BLUE_BAR }, false);
+        nav
+    }
+
+    fn income_expense_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let (shell, body) = card_shell(ui, rect, "Income & Expense", "Last 3 Months");
+        let _ = shell;
+        let t = today();
+        let months: Vec<NaiveDate> = (0..3).rev().map(|k| first_of_month(t) - chrono::Months::new(k)).collect();
+        let data: Vec<(NaiveDate, f64, f64)> = months
+            .iter()
+            .map(|m| {
+                let (i, s) = self.income_spending(*m, last_of_month(*m));
+                (*m, i, s)
+            })
+            .collect();
+        let foot_h = 44.0;
+        let plot = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - foot_h - 6.0));
+        let p = ui.painter().with_clip_rect(rect);
+        let top = data.iter().map(|d| d.1.max(d.2)).fold(0.0, f64::max);
+        let (max, step) = nice_scale(top);
+        let label_w = 52.0;
+        let axis_bottom = plot.bottom() - 30.0;
+        let plot_top = plot.top() + 8.0;
+        let y_of = |v: f64| axis_bottom - (v / max) as f32 * (axis_bottom - plot_top);
+        let mut v = 0.0;
+        while v <= max + 0.5 {
+            let y = y_of(v);
+            p.hline(plot.left() + label_w..=plot.right(), y, Stroke::new(1.0, Color32::from_gray(232)));
+            p.text(pos2(plot.left() + label_w - 8.0, y), Align2::RIGHT_CENTER, short_money(v), FontId::proportional(11.5), MUTED);
+            v += step;
+        }
+        let gw = (plot.width() - label_w) / data.len() as f32;
+        let bw = (gw * 0.2).clamp(8.0, 30.0);
+        for (k, (m, inc, exp)) in data.iter().enumerate() {
+            let cx = plot.left() + label_w + gw * (k as f32 + 0.5);
+            for (val, col, dx) in [(*inc, INCOME_BAR, -bw - 1.0), (*exp, EXPENSE_BAR, 1.0)] {
+                let r = Rect::from_min_max(pos2(cx + dx, y_of(val)), pos2(cx + dx + bw, axis_bottom));
+                if r.height() > 0.5 {
+                    p.rect_filled(r, egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, col);
+                }
+            }
+            p.text(pos2(cx, axis_bottom + 4.0), Align2::CENTER_TOP, m.format("%b").to_string(), FontId::proportional(11.5), MUTED);
+            p.text(pos2(cx, axis_bottom + 17.0), Align2::CENTER_TOP, m.format("'%y").to_string(), FontId::proportional(11.5), MUTED);
+        }
+        let (ti, te): (f64, f64) = (data.iter().map(|d| d.1).sum(), data.iter().map(|d| d.2).sum());
+        let net = ti - te;
+        let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - foot_h), body.max);
+        let third = foot.width() / 3.0;
+        footer_figure(&p, foot.left(), foot, "Total Income", &money_whole(ti), Color32::from_gray(25), Some(INCOME_BAR), false);
+        footer_figure(&p, foot.left() + third, foot, "Total Expense", &money_whole(-te), Color32::from_gray(25), Some(EXPENSE_BAR), false);
+        footer_figure(&p, foot.right(), foot, "Net Income", &money_whole(net), if net < 0.0 { RED } else { GREEN }, None, true);
+        None
+    }
+
+    fn net_worth_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let (_, body) = card_shell(ui, rect, "Net Worth", "Last 12 Months");
+        let t = today();
+        // Month ends for the past 11 months, then today.
+        let dates: Vec<NaiveDate> = (1..12).rev().map(|k| last_of_month(first_of_month(t) - chrono::Months::new(k))).chain([t]).collect();
+        let split = |d: NaiveDate| -> (f64, f64) {
+            let (mut a, mut l) = (0.0, 0.0);
+            for acct in &self.ledger.accounts {
+                let b = self.ledger.balance_at(acct.id, Some(d));
+                if b >= 0.0 { a += b } else { l += b }
+            }
+            (a, l)
+        };
+        let pts: Vec<(f64, f64)> = dates.iter().map(|d| split(*d)).collect();
+        let foot_h = 44.0;
+        let plot = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - foot_h - 6.0));
+        let p = ui.painter().with_clip_rect(rect);
+        let hi = pts.iter().map(|x| x.0).fold(0.0, f64::max);
+        let lo = pts.iter().map(|x| x.1).fold(0.0, f64::min);
+        let (top, step) = nice_scale(hi.max(-lo));
+        let bottom = if lo < 0.0 { -((-lo / step).ceil() * step) } else { 0.0 };
+        let label_w = 52.0;
+        let axis_bottom = plot.bottom() - 30.0;
+        let plot_top = plot.top() + 8.0;
+        let left = plot.left() + label_w;
+        let y_of = |v: f64| axis_bottom - ((v - bottom) / (top - bottom).max(1.0)) as f32 * (axis_bottom - plot_top);
+        let x_of = |i: usize| left + (plot.right() - left) * i as f32 / (pts.len() - 1) as f32;
+        let mut v = bottom;
+        while v <= top + 0.5 {
+            let y = y_of(v);
+            let col = if v.abs() < 0.5 { Color32::from_gray(200) } else { Color32::from_gray(232) };
+            p.hline(left..=plot.right(), y, Stroke::new(1.0, col));
+            p.text(pos2(left - 8.0, y), Align2::RIGHT_CENTER, short_money(v), FontId::proportional(11.5), MUTED);
+            v += step;
+        }
+        let nw: Vec<Pos2> = pts.iter().enumerate().map(|(i, (a, l))| pos2(x_of(i), y_of(a + l))).collect();
+        // A soft grey fill under the net worth line.
+        let base = y_of(0.0_f64.max(bottom));
+        let mut mesh = egui::Mesh::default();
+        let fill = Color32::from_rgba_unmultiplied(120, 120, 130, 40);
+        for w in nw.windows(2) {
+            let i = mesh.vertices.len() as u32;
+            mesh.colored_vertex(w[0], fill);
+            mesh.colored_vertex(w[1], fill);
+            mesh.colored_vertex(pos2(w[1].x, base), fill);
+            mesh.colored_vertex(pos2(w[0].x, base), fill);
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i, i + 2, i + 3);
+        }
+        p.add(egui::Shape::mesh(mesh));
+        let line = |vals: Vec<Pos2>, col: Color32, w: f32| egui::Shape::line(vals, Stroke::new(w, col));
+        p.add(line(pts.iter().enumerate().map(|(i, x)| pos2(x_of(i), y_of(x.0))).collect(), ASSET_LINE, 1.8));
+        p.add(line(pts.iter().enumerate().map(|(i, x)| pos2(x_of(i), y_of(x.1))).collect(), LIAB_LINE, 1.8));
+        p.add(line(nw, Color32::from_gray(70), 2.0));
+        for (i, d) in dates.iter().enumerate() {
+            // Every other month, ending with this one.
+            if (dates.len() - 1 - i) % 2 == 1 {
+                continue;
+            }
+            p.text(pos2(x_of(i), axis_bottom + 4.0), Align2::CENTER_TOP, d.format("%b").to_string(), FontId::proportional(11.5), MUTED);
+            p.text(pos2(x_of(i), axis_bottom + 17.0), Align2::CENTER_TOP, d.format("%Y").to_string(), FontId::proportional(11.5), MUTED);
+        }
+        let (a, l) = *pts.last().unwrap();
+        let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - foot_h), body.max);
+        let third = foot.width() / 3.0;
+        let nw_label = if foot.width() >= 360.0 { "Net Worth (Today)" } else { "Net Worth" };
+        footer_figure(&p, foot.left(), foot, nw_label, &money_whole(a + l), amount_color(a + l), Some(Color32::from_gray(70)), false);
+        footer_figure(&p, foot.left() + third * 1.15, foot, "Assets", &money_whole(a), Color32::from_gray(25), Some(ASSET_LINE), false);
+        footer_figure(&p, foot.right(), foot, "Liabilities", &money_whole(l), amount_color(l), Some(LIAB_LINE), true);
+        None
+    }
+
+    fn spending_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let t = today();
+        let actual = self.ledger.actuals(first_of_month(t), last_of_month(t));
+        let mut rows: Vec<(String, f64)> = reports::top_totals(&actual)
+            .into_iter()
+            .filter(|(c, v)| !self.is_income_cat(c) && *v > 0.0)
+            .map(|(c, v)| (if c.is_empty() { "Uncategorized".into() } else { c }, v))
+            .collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        if rows.len() > 8 {
+            let other: f64 = rows[7..].iter().map(|r| r.1).sum();
+            rows.truncate(7);
+            rows.push(("Other".into(), other));
+        }
+        let total: f64 = rows.iter().map(|r| r.1).sum();
+        let (shell, body) = card_shell(ui, rect, "Spending by Category", &format!("Total: {}  ·  This Month", money(total)));
+        let mut nav = None;
+        let mut head = child(ui, shell, "spend_head", Layout::right_to_left(Align::Center));
+        if head.link(RichText::new("Open Reports").size(13.0)).clicked() {
+            nav = Some(Nav::View(View::Reports));
+        }
+        let p = ui.painter().with_clip_rect(rect);
+        if rows.is_empty() {
+            p.text(body.center(), Align2::CENTER_CENTER, "No spending yet this month.", FontId::proportional(14.0), MUTED);
+            return nav;
+        }
+        let wide = body.width() >= 420.0;
+        let (ring_c, outer) = if wide {
+            let r = (body.width() * 0.2).min(body.height() * 0.38).min(110.0);
+            (pos2(body.left() + r + 8.0, body.center().y), r)
+        } else {
+            let r = (body.height() * 0.16).min(56.0);
+            (pos2(body.center().x, body.top() + r + 4.0), r)
+        };
+        donut(ui, ring_c, outer, outer * 0.55, &rows.iter().map(|r| r.1).collect::<Vec<_>>());
+        let list = if wide {
+            Rect::from_min_max(pos2(ring_c.x + outer + 28.0, body.top()), body.max)
+        } else {
+            Rect::from_min_max(pos2(body.left(), ring_c.y + outer + 12.0), body.max)
+        };
+        let row_h = if wide { 26.0 } else { 24.0 };
+        let mut y = list.top() + if wide { ((list.height() - row_h * (rows.len() as f32 + 1.0)) / 2.0).max(0.0) } else { 0.0 };
+        p.text(pos2(list.left() + 22.0, y + row_h / 2.0), Align2::LEFT_CENTER, "CATEGORY", head_font(), MUTED);
+        p.text(pos2(list.right(), y + row_h / 2.0), Align2::RIGHT_CENTER, "PERCENT", head_font(), MUTED);
+        y += row_h;
+        p.hline(list.x_range(), y - 2.0, Stroke::new(1.0, Color32::from_gray(225)));
+        for (i, (name, v)) in rows.iter().enumerate() {
+            if y + row_h > list.bottom() + 2.0 {
+                break;
+            }
+            let cy = y + row_h / 2.0;
+            p.circle_filled(pos2(list.left() + 7.0, cy), 6.0, slice_color(i));
+            let pct = format!("{:.2}%", v / total * 100.0);
+            let pg = p.layout_no_wrap(pct, FontId::proportional(13.5), Color32::from_gray(25));
+            let pr = Rect::from_min_size(pos2(list.right() - pg.size().x - 8.0, cy - 10.0), vec2(pg.size().x + 8.0, 20.0));
+            p.rect_filled(pr, 3.0, tint(slice_color(i)));
+            p.galley(pos2(pr.left() + 4.0, cy - pg.size().y / 2.0), pg, Color32::from_gray(25));
+            truncated(&p, pos2(list.left() + 22.0, cy), pr.left() - list.left() - 30.0, name, FontId::proportional(14.0), Color32::from_gray(25), false);
+            p.hline(list.x_range(), y + row_h - 1.0, Stroke::new(1.0, Color32::from_gray(238)));
+            y += row_h;
+        }
+        nav
+    }
+
+    /// Recent Transactions: searchable, sortable by any column, scrolling
+    /// through every transaction in the period.
+    fn recent_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let t = today();
+        let from = self.home.period.start(t);
+        let needle = self.home.search.trim().to_lowercase();
+        let mut rows: Vec<(usize, String, String)> = Vec::new();
+        for (i, x) in self.ledger.transactions.iter().enumerate() {
+            if from.is_some_and(|f| x.date < f) || x.date > t + chrono::Days::new(366) {
+                continue;
+            }
+            let cat = self.category_text(x, x.account);
+            let acct = self.ledger.account_name(x.account);
+            if !needle.is_empty() {
+                let hay = format!("{} {} {} {} {} {}", x.payee, cat, acct, x.memo, x.number, num(x.amount)).to_lowercase();
+                if !hay.contains(&needle) {
+                    continue;
+                }
+            }
+            rows.push((i, cat, acct));
+        }
+        let (col, desc) = self.home.sort;
+        let txns = &self.ledger.transactions;
+        // Newest first breaks ties, whatever the column.
+        rows.sort_by(|a, b| (txns[b.0].date, txns[b.0].id).cmp(&(txns[a.0].date, txns[a.0].id)));
+        let blank_last = |a: &str, b: &str| -> std::cmp::Ordering {
+            match (a.is_empty(), b.is_empty()) {
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                _ => a.to_lowercase().cmp(&b.to_lowercase()),
+            }
+        };
+        match col {
+            RecentSort::Date => {
+                if !desc {
+                    rows.reverse();
+                }
+            }
+            _ => {
+                let cmp = |a: &(usize, String, String), b: &(usize, String, String)| match col {
+                    RecentSort::Payee => blank_last(&txns[a.0].payee, &txns[b.0].payee),
+                    RecentSort::Category => {
+                        let key = |r: &(usize, String, String)| if r.1 == "Uncategorized" { String::new() } else { r.1.clone() };
+                        blank_last(&key(a), &key(b))
+                    }
+                    RecentSort::Account => a.2.to_lowercase().cmp(&b.2.to_lowercase()),
+                    _ => txns[a.0].amount.total_cmp(&txns[b.0].amount),
+                };
+                if desc { rows.sort_by(|a, b| cmp(b, a)) } else { rows.sort_by(cmp) }
+            }
+        }
+
+        let n = rows.len();
+        let sub = format!("{} Transaction{}", n, if n == 1 { "" } else { "s" });
+        let (shell, body) = card_shell(ui, rect, "Recent Transactions", &sub);
+        // Period picker and search box on the subtitle line.
+        let mut head = child(ui, shell, "recent_head", Layout::left_to_right(Align::Center));
+        head.spacing_mut().interact_size.y = 22.0;
+        let sep = head.cursor().left();
+        head.painter().vline(sep - 5.0, shell.top() + 4.0..=shell.bottom() - 4.0, Stroke::new(1.0, Color32::from_gray(215)));
+        egui::ComboBox::from_id_salt("recent_period").selected_text(RichText::new(self.home.period.label()).size(13.0)).width(130.0).show_ui(
+            &mut head,
+            |ui| {
+                for p in RecentPeriod::ALL {
+                    ui.selectable_value(&mut self.home.period, p, p.label());
+                }
+            },
+        );
+        head.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !self.home.search.is_empty() && ui.small_button("×").on_hover_text("Clear the search").clicked() {
+                self.home.search.clear();
+            }
+            let w = ui.available_width().min(240.0).max(90.0);
+            ui.add(egui::TextEdit::singleline(&mut self.home.search).hint_text("🔍 Search").desired_width(w).font(FontId::proportional(13.0)));
+        });
+
+        // Columns: date pill, payee, category, account, amount.
+        let w = body.width() + 16.0;
+        let left = body.left() - 8.0;
+        let narrow = w < 520.0;
+        let date_w = 92.0;
+        let amt_w = 104.0;
+        let (cat_w, acct_w) = if narrow { (0.0, 0.0) } else { (((w - date_w - amt_w) * 0.27).min(200.0), ((w - date_w - amt_w) * 0.24).min(170.0)) };
+        let payee_w = w - date_w - amt_w - cat_w - acct_w;
+        let mut cols: Vec<(RecentSort, f32, f32, bool)> = vec![(RecentSort::Date, left, date_w, false), (RecentSort::Payee, left + date_w, payee_w, false)];
+        if !narrow {
+            cols.push((RecentSort::Category, left + date_w + payee_w, cat_w, false));
+            cols.push((RecentSort::Account, left + date_w + payee_w + cat_w, acct_w, false));
+        }
+        cols.push((RecentSort::Amount, left + w - amt_w, amt_w, true));
+
+        // Headings: click to sort, click again to reverse.
+        let head_h = 26.0;
+        let head_rect = Rect::from_min_size(pos2(left, body.top() - 6.0), vec2(w, head_h));
+        let p = ui.painter().with_clip_rect(rect);
+        p.hline(rect.x_range(), head_rect.bottom(), Stroke::new(1.0, Color32::from_gray(225)));
+        let mut clicked = None;
+        for (c, x, cw, right) in &cols {
+            let r = Rect::from_min_size(pos2(*x, head_rect.top()), vec2(*cw, head_h));
+            let resp = ui.interact(r, ui.scope_id().with(("recent_sort", c.label())), Sense::click());
+            let sorted = *c == col;
+            let colr = if sorted { ACCENT } else if resp.hovered() { Color32::from_gray(40) } else { MUTED };
+            let font = if sorted { FontId::new(11.5, egui::FontFamily::Name(SEMIBOLD.into())) } else { head_font() };
+            let tx = if *right { r.right() - 8.0 - if sorted { 14.0 } else { 0.0 } } else { r.left() + 8.0 };
+            let g = p.text(pos2(tx, r.center().y), if *right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, c.label(), font, colr);
+            if sorted {
+                chevron(&p, pos2(if *right { r.right() - 12.0 } else { g.right() + 9.0 }, r.center().y), desc, ACCENT);
+            }
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Sort by {}", c.label().to_lowercase())).clicked() {
+                clicked = Some(*c);
+            }
+        }
+        if let Some(c) = clicked {
+            self.home.sort = if c == col { (c, !desc) } else { (c, c.starts_descending()) };
+        }
+
+        // The lines, scrolled; only the ones on screen are drawn.
+        let list = Rect::from_min_max(pos2(left, head_rect.bottom() + 1.0), pos2(left + w, rect.bottom() - 6.0));
+        let mut lu = child(ui, list, "recent_list", Layout::top_down(Align::Min));
+        lu.spacing_mut().item_spacing.y = 0.0;
+        let row_h = 34.0;
+        let mut nav = None;
+        if rows.is_empty() {
+            lu.add_space(20.0);
+            lu.vertical_centered(|ui| {
+                ui.label(RichText::new(if needle.is_empty() { "No transactions in this period." } else { "No transactions match the search." }).color(MUTED));
+            });
+            return None;
+        }
+        let this_year = t.year();
+        egui::ScrollArea::vertical().id_salt("recent_scroll").auto_shrink([false, false]).show_rows(&mut lu, row_h, n, |ui, range| {
+            for k in range {
+                let (i, cat, acct) = &rows[k];
+                let x = &self.ledger.transactions[*i];
+                let (r, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
+                let p = ui.painter();
+                if resp.hovered() {
+                    p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
+                } else if k % 2 == 1 {
+                    p.rect_filled(r, 0.0, Color32::from_gray(248));
+                }
+                p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Color32::from_gray(236)));
+                let cy = r.center().y;
+                let date = if x.date.year() == this_year { x.date.format("%b %-d").to_string() } else { x.date.format("%m/%d/%y").to_string() };
+                date_pill(p, pos2(r.left() + 8.0, cy), &date);
+                let font = FontId::proportional(14.0);
+                truncated(p, pos2(cols[1].1 + 8.0, cy), cols[1].2 - 14.0, &x.payee, font.clone(), Color32::from_gray(25), false);
+                if !narrow {
+                    let cat_col = if cat == "Uncategorized" { ORANGE } else { MUTED };
+                    truncated(p, pos2(cols[2].1 + 8.0, cy), cols[2].2 - 14.0, cat, FontId::proportional(13.5), cat_col, false);
+                    truncated(p, pos2(cols[3].1 + 8.0, cy), cols[3].2 - 14.0, acct, FontId::proportional(13.5), MUTED, false);
+                }
+                let ac = if x.amount > 0.004 { GREEN } else { Color32::from_gray(25) };
+                p.text(pos2(r.right() - 10.0, cy), Align2::RIGHT_CENTER, money(x.amount), font, ac);
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = resp.on_hover_text(format!("{}  ·  {}  ·  {}\nClick to open it in the register", x.payee, cat, acct));
+                if resp.clicked() {
+                    nav = Some(Nav::Txn(x.account, x.id));
+                }
+            }
+        });
+        nav
+    }
+
+    fn balances_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let mut accts: Vec<&Account> = self.ledger.accounts.iter().filter(|a| !a.closed).collect();
+        accts.sort_by_key(|a| (a.kind.group(), a.name.to_lowercase()));
+        let (_, body) = card_shell(ui, rect, "Account Balances", &format!("{} Accounts", accts.len()));
+        let list = Rect::from_min_max(pos2(body.left() - 8.0, body.top() - 6.0), pos2(body.right() + 8.0, rect.bottom() - 6.0));
+        let mut lu = child(ui, list, "bal_list", Layout::top_down(Align::Min));
+        lu.spacing_mut().item_spacing.y = 0.0;
+        let mut nav = None;
+        let ids: Vec<(u32, String, &'static str, f64)> =
+            accts.iter().map(|a| (a.id, a.name.clone(), a.kind.label(), self.ledger.balance(a.id))).collect();
+        egui::ScrollArea::vertical().id_salt("bal_scroll").auto_shrink([false, false]).show(&mut lu, |ui| {
+            for (id, name, kind, bal) in ids {
+                let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 44.0), Sense::click());
+                let p = ui.painter();
+                if resp.hovered() {
+                    p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
+                }
+                p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Color32::from_gray(236)));
+                let money_g = p.layout_no_wrap(money(bal), FontId::proportional(14.0), amount_color(bal));
+                let right = r.right() - 10.0 - money_g.size().x;
+                p.galley(pos2(right, r.center().y - money_g.size().y / 2.0), money_g, Color32::BLACK);
+                truncated(p, pos2(r.left() + 8.0, r.top() + 14.0), right - r.left() - 20.0, &name, FontId::proportional(14.0), ACCENT, false);
+                p.text(pos2(r.left() + 8.0, r.top() + 31.0), Align2::LEFT_CENTER, kind, FontId::proportional(12.5), MUTED);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open its register").clicked() {
+                    nav = Some(Nav::Account(id));
+                }
+            }
+        });
+        nav
+    }
+
+    fn payees_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let t = today();
+        let q0 = NaiveDate::from_ymd_opt(t.year(), (t.month0() / 3) * 3 + 1, 1).unwrap_or(t);
+        let mut by: BTreeMap<String, f64> = BTreeMap::new();
+        let mut all = 0.0;
+        for x in &self.ledger.transactions {
+            if x.date < q0 || x.date > t || x.transfer.is_some() {
+                continue;
+            }
+            let spent: f64 = x
+                .parts()
+                .iter()
+                .filter(|(c, _)| !crate::model::is_transfer_category(c) && !self.is_income_cat(c))
+                .map(|(_, a)| -a)
+                .sum();
+            if spent > 0.0 {
+                all += spent;
+                *by.entry(if x.payee.is_empty() { "(No payee)".into() } else { x.payee.clone() }).or_insert(0.0) += spent;
+            }
+        }
+        let mut rows: Vec<(String, f64)> = by.into_iter().collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        rows.truncate(10);
+        let shown: f64 = rows.iter().map(|r| r.1).sum();
+        let (_, body) = card_shell(ui, rect, "Top Spending Payees", &format!("{} out of {}  ·  Quarter to Date", money_whole(shown), money_whole(all)));
+        let p = ui.painter().with_clip_rect(rect);
+        if rows.is_empty() {
+            p.text(body.center(), Align2::CENTER_CENTER, "No spending yet this quarter.", FontId::proportional(14.0), MUTED);
+            return None;
+        }
+        let max = rows[0].1.max(1.0);
+        let row_h = ((body.height() + 6.0) / rows.len() as f32).min(28.0);
+        let name_w = (body.width() * 0.38).min(190.0);
+        let amt_w = 92.0;
+        for (k, (name, v)) in rows.iter().enumerate() {
+            let cy = body.top() - 2.0 + row_h * (k as f32 + 0.5);
+            truncated(&p, pos2(body.left(), cy), name_w - 10.0, name, FontId::proportional(14.0), Color32::from_gray(25), false);
+            let track = Rect::from_min_max(pos2(body.left() + name_w, cy - 3.5), pos2(body.right() - amt_w - 6.0, cy + 3.5));
+            p.rect_filled(track, 3.5, Color32::from_gray(232));
+            let mut bar = track;
+            bar.set_width((track.width() * (*v / max) as f32).max(4.0));
+            p.rect_filled(bar, 3.5, PAYEE_BAR);
+            p.text(pos2(body.right(), cy), Align2::RIGHT_CENTER, money(*v), FontId::proportional(14.0), Color32::from_gray(25));
+        }
+        None
+    }
+
+    fn uncategorized_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
+        let t = today();
+        let from = t - chrono::Days::new(89);
+        let mut idx: Vec<usize> = (0..self.ledger.transactions.len())
+            .filter(|&i| {
+                let x = &self.ledger.transactions[i];
+                x.date >= from && x.date <= t && x.transfer.is_none() && x.splits.is_empty() && x.category.is_empty()
+            })
+            .collect();
+        idx.sort_by_key(|&i| std::cmp::Reverse((self.ledger.transactions[i].date, self.ledger.transactions[i].id)));
+        let n = idx.len();
+        let (_, body) = card_shell(ui, rect, "Uncategorized Transactions", &format!("{} Transaction{}  ·  Last 90 Days", n, if n == 1 { "" } else { "s" }));
+        if idx.is_empty() {
+            ui.painter().text(body.center(), Align2::CENTER_CENTER, "Everything has a category.", FontId::proportional(14.0), MUTED);
+            return None;
+        }
+        let list = Rect::from_min_max(pos2(body.left() - 8.0, body.top() - 6.0), pos2(body.right() + 8.0, rect.bottom() - 6.0));
+        let mut lu = child(ui, list, "uncat_list", Layout::top_down(Align::Min));
+        lu.spacing_mut().item_spacing.y = 0.0;
+        let mut nav = None;
+        let this_year = t.year();
+        egui::ScrollArea::vertical().id_salt("uncat_scroll").auto_shrink([false, false]).show_rows(&mut lu, 48.0, n, |ui, range| {
+            for k in range {
+                let x = &self.ledger.transactions[idx[k]];
+                let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 48.0), Sense::click());
+                let p = ui.painter();
+                if resp.hovered() {
+                    p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
+                }
+                p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Color32::from_gray(236)));
+                let date = if x.date.year() == this_year { x.date.format("%b %-d").to_string() } else { x.date.format("%m/%d/%y").to_string() };
+                date_pill(p, pos2(r.left() + 8.0, r.center().y), &date);
+                let ac = if x.amount > 0.004 { GREEN } else { Color32::from_gray(25) };
+                let mg = p.layout_no_wrap(money(x.amount), FontId::proportional(14.0), ac);
+                let right = r.right() - 10.0 - mg.size().x;
+                p.galley(pos2(right, r.top() + 15.0 - mg.size().y / 2.0), mg, ac);
+                let tx = r.left() + 104.0;
+                truncated(p, pos2(tx, r.top() + 15.0), right - tx - 10.0, &x.payee, FontId::proportional(14.0), Color32::from_gray(25), false);
+                truncated(p, pos2(tx, r.top() + 33.0), right - tx - 10.0, &self.ledger.account_name(x.account), FontId::proportional(12.5), MUTED, false);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open it in the register to give it a category").clicked() {
+                    nav = Some(Nav::Txn(x.account, x.id));
+                }
+            }
+        });
+        nav
+    }
+}
+
+const GREEN_BAR: Color32 = Color32::from_rgb(0x66, 0xbb, 0x77);
+const RED_BAR: Color32 = Color32::from_rgb(0xec, 0x68, 0x72);
+const BLUE_BAR: Color32 = Color32::from_rgb(0x5b, 0x9b, 0xd8);
+const ASSET_LINE: Color32 = Color32::from_rgb(0x7c, 0xc3, 0x7a);
+const LIAB_LINE: Color32 = Color32::from_rgb(0xe5, 0x73, 0x73);
+
+fn head_font() -> FontId {
+    FontId::proportional(11.5)
+}
+
+/// A card: white, rounded, with its title, a grey subtitle and a rule under
+/// them. Returns the room right of the subtitle (for its controls) and the
+/// card's body.
+fn card_shell(ui: &egui::Ui, rect: Rect, title: &str, subtitle: &str) -> (Rect, Rect) {
+    let p = ui.painter().with_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
+    p.rect(rect, 8.0, Color32::WHITE, Stroke::new(1.0, CARD_LINE), StrokeKind::Inside);
+    let l = rect.left() + 16.0;
+    p.text(pos2(l, rect.top() + 13.0), Align2::LEFT_TOP, title, semibold_font(15.5), NAVY);
+    let sub = p.text(pos2(l, rect.top() + 44.0), Align2::LEFT_CENTER, subtitle, FontId::proportional(12.5), MUTED);
+    p.hline(rect.left() + 1.0..=rect.right() - 1.0, rect.top() + 62.0, Stroke::new(1.0, Color32::from_gray(228)));
+    let controls = Rect::from_min_max(pos2(sub.right() + 12.0, rect.top() + 32.0), pos2(rect.right() - 16.0, rect.top() + 56.0));
+    let body = Rect::from_min_max(pos2(l, rect.top() + 74.0), pos2(rect.right() - 16.0, rect.bottom() - 12.0));
+    (controls, body)
+}
+
+/// A child area of the page at `rect`, clipped to it.
+fn child(ui: &mut egui::Ui, rect: Rect, salt: &str, layout: Layout) -> egui::Ui {
+    let mut c = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(salt).layout(layout));
+    c.set_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
+    c
+}
+
+/// One line of the Budget card: label and budget, a bar showing the actual
+/// amount, and the difference under it.
+fn budget_bar(ui: &mut egui::Ui, label: &str, budget: f64, actual: f64, color: Color32, income: bool) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    let p = ui.painter();
+    p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(16.0), Color32::from_gray(25));
+    p.text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, money(budget), semibold_font(16.0), Color32::from_gray(25));
+    let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(bar, 6.0, Color32::from_gray(234));
+    let frac = if budget > 0.0 { (actual / budget).clamp(0.0, 1.0) } else if actual > 0.0 { 1.0 } else { 0.0 };
+    let mut fill = bar;
+    fill.set_width(bar.width() * frac as f32);
+    if fill.width() > 1.0 {
+        p.rect_filled(fill, 6.0, color);
+    }
+    let txt = money(actual);
+    let tw = p.layout_no_wrap(txt.clone(), semibold_font(14.5), Color32::WHITE).size().x;
+    if fill.width() > tw + 20.0 {
+        p.text(pos2(fill.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, txt, semibold_font(14.5), Color32::WHITE);
+    } else {
+        p.text(pos2(fill.right().max(bar.left()) + 8.0, bar.center().y), Align2::LEFT_CENTER, txt, semibold_font(14.5), Color32::from_gray(60));
+    }
+    let diff = actual - budget;
+    let (word, val, col) = if income {
+        if diff >= 0.0 { ("Surplus: ", diff, Color32::from_gray(25)) } else { ("To go: ", -diff, Color32::from_gray(25)) }
+    } else if diff > 0.004 {
+        ("Over: ", diff, RED)
+    } else {
+        ("Left: ", -diff, Color32::from_gray(25))
+    };
+    let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    let p = ui.painter();
+    let vg = p.text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, money(val), semibold_font(14.5), col);
+    p.text(pos2(vg.left(), r.center().y), Align2::RIGHT_CENTER, word, FontId::proportional(14.5), if col == RED { RED } else { MUTED });
+}
+
+/// A labelled figure in a chart card's footer, with an optional coloured
+/// key bar on its left.
+#[allow(clippy::too_many_arguments)]
+fn footer_figure(p: &egui::Painter, x: f32, foot: Rect, label: &str, value: &str, color: Color32, key: Option<Color32>, right: bool) {
+    let (align_l, align_v) = if right { (Align2::RIGHT_TOP, Align2::RIGHT_BOTTOM) } else { (Align2::LEFT_TOP, Align2::LEFT_BOTTOM) };
+    let mut tx = x;
+    if let Some(k) = key {
+        // The key bar sits left of the text, whichever side it's aligned to.
+        let kx = if right {
+            let lw = p.layout_no_wrap(label.to_string(), FontId::proportional(13.0), color).size().x;
+            let vw = p.layout_no_wrap(value.to_string(), semibold_font(15.0), color).size().x;
+            x - lw.max(vw) - 10.0
+        } else {
+            tx += 10.0;
+            x
+        };
+        p.rect_filled(Rect::from_min_size(pos2(kx, foot.top() + 3.0), vec2(3.0, foot.height() - 6.0)), 1.0, k);
+    }
+    p.text(pos2(tx, foot.top() + 2.0), align_l, label, FontId::proportional(13.0), Color32::from_gray(60));
+    p.text(pos2(tx, foot.bottom() - 1.0), align_v, value, semibold_font(15.0), color);
+}
+
+/// The short blue date tag at the start of a line, as Quicken shows dates.
+fn date_pill(p: &egui::Painter, left_center: Pos2, text: &str) {
+    let g = p.layout_no_wrap(text.to_string(), FontId::proportional(13.5), PILL_FG);
+    let r = Rect::from_min_size(pos2(left_center.x, left_center.y - 11.0), vec2((g.size().x + 14.0).max(58.0), 22.0));
+    p.rect_filled(r, 4.0, PILL_BG);
+    p.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, PILL_FG);
+}
+
+/// Text cut short with "…" to fit `width`.
+fn truncated(p: &egui::Painter, left_center: Pos2, width: f32, text: &str, font: FontId, color: Color32, _right: bool) {
+    if width < 8.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let g = p.layout_job(job);
+    p.galley(pos2(left_center.x, left_center.y - g.size().y / 2.0), g, color);
+}
+
+/// A small chevron: pointing down for descending, up for ascending.
+fn chevron(p: &egui::Painter, c: Pos2, down: bool, col: Color32) {
+    let (w, dy) = (4.5, if down { 2.5 } else { -2.5 });
+    let s = Stroke::new(1.3, col);
+    p.line_segment([pos2(c.x - w, c.y - dy), pos2(c.x, c.y + dy)], s);
+    p.line_segment([pos2(c.x, c.y + dy), pos2(c.x + w, c.y - dy)], s);
+}
+
+/// A lighter shade of a chart colour, for the percent tags.
+fn tint(c: Color32) -> Color32 {
+    let m = |v: u8| ((v as u16 + 2 * 255) / 3) as u8;
+    Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
+}
+
+/// A round chart top and gridline step for values up to `v` (four steps).
+fn nice_scale(v: f64) -> (f64, f64) {
+    let v = v.max(1.0);
+    let raw = v / 4.0;
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    ((v / step).ceil() * step, step)
+}
+
+/// Axis labels: "$0", "$500", "$40K", "$1.5M".
+fn short_money(v: f64) -> String {
+    let (sign, a) = if v < 0.0 { ("-", -v) } else { ("", v) };
+    let s = if a >= 1_000_000.0 {
+        let m = a / 1_000_000.0;
+        if (m - m.round()).abs() < 0.05 { format!("{:.0}M", m) } else { format!("{:.1}M", m) }
+    } else if a >= 1_000.0 {
+        let k = a / 1_000.0;
+        if (k - k.round()).abs() < 0.05 { format!("{:.0}K", k) } else { format!("{:.1}K", k) }
+    } else {
+        format!("{:.0}", a)
+    };
+    format!("{sign}${s}")
 }

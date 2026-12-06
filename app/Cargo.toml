@@ -10,6 +10,11 @@ name = "Checken"
 path = "src/main.rs"
 
 [dependencies]
+# Encrypting the data file (AES-256-GCM) and password-protected backups (Argon2id).
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+rpassword = "7"
 chrono = { version = "0.4.45", features = ["serde"] }
 eframe = "0.37.0"
 egui_extras = { version = "0.37", features = ["datepicker"] }
@@ -20,7 +25,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 winit = { version = "0.30", default-features = false }
 
+# The data file's key lives in the system's own password store.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 # The Mac menu bar (Windows and Linux use the sidebar's ⋯ menu).
 muda = "0.21.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest", "NSGeometry", "NSObject"] }

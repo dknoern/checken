@@ -322,3 +322,58 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - The sort stays while switching accounts and tabs (it isn't saved between launches).
   Check hooks: CHECKEN_SORT=<status|date|number|payee|category|amount|balance|account>[-up|-down];
   CHECKEN_SAMPLE=1 shows the sample data in a screenshot run.
+
+## Home dashboard (Home tab)
+
+- A light grey page of white cards, as Quicken's Dashboard (not configurable yet). Three columns
+  when wide, two, then one as the window narrows:
+  Budget (this month: budgeted income and expenses with the actual amount as a bar; Surplus/To go,
+  Left/Over in red) · Income & Expense (last 3 months, income dark blue, expense light blue, with
+  totals and net) · Net Worth (last 12 month-ends and today: net worth line over grey, assets
+  green, liabilities red) · Spending by Category (this month, top 7 + Other, ring chart with
+  percent tags) · Recent Transactions (two columns wide) · Account Balances (click to open the
+  register) · Top Spending Payees (quarter to date, top 10) · Uncategorized Transactions
+  (last 90 days; click to open it in the register).
+- Recent Transactions: period picker (Last 30 Days, Last 90 Days (default), This Year, Last 12
+  Months, All Dates), a search box matching payee, category, account, memo, check number or
+  amount, and headings Date, Payee, Category, Account, Amount that sort when clicked (again to
+  reverse; Date starts newest first, the others A–Z / smallest first; blanks and Uncategorized
+  last; ties newest first). The list scrolls through every match, drawing only the lines on
+  screen. Clicking a line opens its account's register with it selected. Narrow cards drop the
+  Category and Account columns.
+  Check hooks: CHECKEN_HOME_SORT=<date|payee|category|account|amount>[-up|-down],
+  CHECKEN_HOME_SEARCH=<text>, CHECKEN_HOME_PERIOD=<30|90|year|12|all>.
+
+## Encryption (data file, safety copies, password-protected backups)
+
+- ledger.json and the safety copies beside it ("ledger before import ….json" and the like) are
+  encrypted with AES-256-GCM. The 256-bit key is random and lives in the system's password store:
+  macOS Keychain (Windows Credential Manager; Linux Secret Service), service "Checken", account
+  "ledger-key". It's made on the first save and read back before use. Checken opens the file with
+  no password; a copy elsewhere can't be read. The file is a JSON envelope:
+  `{"checken_encrypted": 1, "cipher": "AES-256-GCM", "key": "keychain", "nonce", "data"}`.
+- A plain ledger.json from an older Checken is read, then saved encrypted at once, and plain
+  "ledger…json" copies in the data folder are encrypted too.
+- If the password store can't be used when saving (none on this system, or access refused), the
+  data is saved plain so nothing is lost, and the status line says so once.
+- If an encrypted file can't be unlocked (key missing or refused), Checken leaves it untouched,
+  starts empty, says so in the status line and saves nothing. Restore from Backup or Purge All
+  Data first move it aside as "ledger (locked) <time>.json".
+- On the Mac, a new build of Checken (ad-hoc signed) may ask once for Keychain access: choose
+  Always Allow.
+- File > Save a Backup opens a window: tick "Protect this backup with a password" (8+ characters,
+  typed twice) or leave it plain. A protected backup uses AES-256-GCM with a key from Argon2id
+  (64 MiB, 3 passes, random 16-byte salt) and opens on any computer with the password. Restore
+  from Backup asks for the password of a protected backup; a wrong one says so and asks again.
+  Backups never use the Keychain key, so they move between computers.
+- Screenshot and check runs never touch the Keychain: an encrypted data file shows the sample.
+- Command line (for developers):
+  - `Checken --decrypt <out.json> [<in.json>]` writes a readable copy (0600) of the data file, or
+    of a safety copy or protected backup (asks for its password), and warns that it's unprotected.
+    It refuses to overwrite an existing file.
+  - `Checken --encrypt <in.json>` makes a readable ledger file the data file again, encrypted,
+    keeping the current data as "ledger before --encrypt <time>.json". Quit Checken first.
+  - `Checken --backup <file.json> [--password]` saves a backup, optionally protected.
+  - The password can come from CHECKEN_PASSWORD. CHECKEN_DATA_DIR and CHECKEN_KEYCHAIN_SERVICE
+    point at another data folder and Keychain entry for testing.
+  - Check hook: CHECKEN_BACKUP_DIALOG=1 opens the Save a Backup window.

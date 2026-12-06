@@ -61,6 +61,8 @@ struct App {
     status_filter: register::StatusFilter,
     /// The register column the lines are sorted by, and whether descending.
     reg_sort: (register::SortCol, bool),
+    /// The Home dashboard's Recent Transactions search, sort and period.
+    home: home::HomeState,
     cat_filter: Option<String>,
     search: String,
     selected: Option<u64>,
@@ -99,6 +101,8 @@ struct App {
     pending_restore: Option<filemenu::PendingRestore>,
     /// File > Purge All Data's confirmation, while it's open.
     pending_purge: Option<filemenu::PurgeDialog>,
+    /// The password window: Save a Backup, or opening a protected backup.
+    pending_password: Option<filemenu::PasswordDialog>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -128,6 +132,8 @@ impl App {
         if shot.is_some() {
             // A screenshot run never writes the person's files, bank keys included.
             crate::plaid::practice_run();
+            // Nor reads the Keychain: an encrypted data file shows the sample.
+            crate::vault::practice_run();
         }
         // A screenshot run reads the data but never changes files.
         let mut ledger = Ledger::load_with(shot.is_none());
@@ -176,6 +182,7 @@ impl App {
             status_filter: register::StatusFilter::Any,
             // Newest first, as Quicken opens a register. CHECKEN_SORT=<column>[-up|-down] for checks.
             reg_sort: register::SortCol::from_env(),
+            home: Default::default(),
             cat_filter: None,
             search: String::new(),
             selected: None,
@@ -206,6 +213,12 @@ impl App {
             menu_bar: None,
             pending_restore: None,
             pending_purge: None,
+            pending_password: if std::env::var("CHECKEN_BACKUP_DIALOG").as_deref() == Ok("1") {
+                // For checks: open Save a Backup's password window at start.
+                Some(filemenu::PasswordDialog::backup(true))
+            } else {
+                None
+            },
             updates: updates::Updates::default(),
             pending_import: None,
             pending_dedupe: None,
@@ -216,7 +229,8 @@ impl App {
             plaid_auto_accept: false,
             plaid_ctx: None,
             dirty: false,
-            status: "Changes are saved automatically.".into(),
+            // A note from loading (couldn't unlock the data...) comes first.
+            status: crate::model::take_note().unwrap_or_else(|| "Changes are saved automatically.".into()),
             shot,
             frames: 0,
             shot_requested: false,
@@ -1022,7 +1036,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.toolbar(ui));
         ui.painter().hline(bottom.response.rect.x_range(), bottom.response.rect.top(), Stroke::new(1.0, LINE));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(PAPER).inner_margin(Margin { left: 18, right: 18, top: 14, bottom: 0 }))
+            .frame(egui::Frame::new().fill(if self.view == View::Home { home::DASH_BG } else { PAPER }).inner_margin(Margin { left: 18, right: 18, top: 14, bottom: 0 }))
             .show(ui, |ui| match self.view {
                 View::Home => self.home(ui),
                 View::Register => self.register(ui),
@@ -1033,6 +1047,7 @@ impl eframe::App for App {
         self.account_dialog(&ctx);
         self.report_dialog(&ctx);
         self.restore_dialog(&ctx);
+        self.password_dialog(&ctx);
         self.purge_dialog(&ctx);
         self.updates_dialog(&ctx);
         self.plaid_dialogs(&ctx);
@@ -1047,6 +1062,8 @@ impl eframe::App for App {
             if self.shot.is_none() {
                 if let Err(e) = self.ledger.save() {
                     self.status = format!("Couldn't save your data: {e}");
+                } else if let Some(note) = crate::model::take_note() {
+                    self.status = note;
                 }
             }
         }

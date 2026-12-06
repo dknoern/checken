@@ -21,6 +21,31 @@ pub struct PurgeDialog {
     sample: bool,
 }
 
+/// The password window for File > Save a Backup (an optional password) and
+/// for opening a password-protected backup in Restore from Backup.
+pub struct PasswordDialog {
+    mode: PasswordFor,
+    /// Save a Backup: protect it with a password.
+    protect: bool,
+    password: String,
+    confirm: String,
+    error: Option<String>,
+}
+
+pub enum PasswordFor {
+    Backup,
+    Restore { path: PathBuf, file: String },
+}
+
+impl PasswordDialog {
+    pub fn backup(protect: bool) -> Self {
+        PasswordDialog { mode: PasswordFor::Backup, protect, password: String::new(), confirm: String::new(), error: None }
+    }
+}
+
+/// The shortest backup password Checken accepts.
+const MIN_PASSWORD: usize = 8;
+
 /// A backup that was opened and is waiting for the person to confirm.
 pub struct PendingRestore {
     ledger: Ledger,
@@ -212,8 +237,15 @@ impl App {
         }
     }
 
-    /// File > Save a Backup: writes all the data to a file the person picks.
+    /// File > Save a Backup: first asks whether to protect the backup with
+    /// a password, then where to save it.
     pub(super) fn save_backup(&mut self) {
+        self.pending_password = Some(PasswordDialog::backup(false));
+    }
+
+    /// Writes all the data to a file the person picks, protected with
+    /// `password` when one is given.
+    fn save_backup_file(&mut self, password: Option<&str>) {
         let name = format!("Checken Backup {}.json", today().format("%Y-%m-%d"));
         let picked = rfd::FileDialog::new()
             .set_title("Save a Backup")
@@ -222,7 +254,8 @@ impl App {
             .add_filter("Checken backup", &["json"])
             .save_file();
         let Some(path) = picked else { return };
-        self.status = match self.ledger.save_backup_to(&path) {
+        self.status = match self.ledger.save_backup_to(&path, password) {
+            Ok(()) if password.is_some() => format!("Backup saved to {}, protected with your password.", path.display()),
             Ok(()) => format!("Backup saved to {}.", path.display()),
             Err(e) => format!("Couldn't save the backup: {e}"),
         };
@@ -260,14 +293,135 @@ impl App {
             .add_filter("Checken backup", &["json"])
             .pick_file();
         let Some(path) = picked else { return };
-        let parsed = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Ledger>(&s).ok());
-        match parsed {
-            Some(ledger) => {
-                let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                self.pending_restore = Some(PendingRestore { ledger, file });
+        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        match crate::model::read_ledger_file(&path, None) {
+            Ok(ledger) => self.pending_restore = Some(PendingRestore { ledger, file }),
+            // A password-protected backup: ask for its password first.
+            Err(crate::model::ReadError::NeedsPassword) => {
+                self.pending_password = Some(PasswordDialog {
+                    mode: PasswordFor::Restore { path, file },
+                    protect: true,
+                    password: String::new(),
+                    confirm: String::new(),
+                    error: None,
+                })
             }
-            None => self.status = format!("{} isn't a Checken backup.", path.display()),
+            Err(e) => self.status = format!("Couldn't restore {}: {e}.", path.display()),
         }
+    }
+
+    /// The password window (see PasswordDialog).
+    pub(super) fn password_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.pending_password.take() else { return };
+        let restoring = matches!(d.mode, PasswordFor::Restore { .. });
+        let mut close = false;
+        let mut go = false;
+        let width = 460.0;
+        let frame = egui::Frame::new()
+            .fill(Color32::WHITE)
+            .corner_radius(10.0)
+            .stroke(Stroke::new(1.0, Color32::from_gray(190)))
+            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) });
+        egui::Modal::new(egui::Id::unique("password_dialog")).frame(frame).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_width(width - 52.0);
+                let field = |ui: &mut egui::Ui, label: &str, text: &mut String, focus: bool| -> egui::Response {
+                    ui.label(RichText::new(label).color(Color32::from_gray(60)));
+                    let r = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(f32::INFINITY));
+                    if focus && !r.has_focus() && text.is_empty() && !ui.ctx().memory(|m| m.focused().is_some()) {
+                        r.request_focus();
+                    }
+                    r
+                };
+                if let PasswordFor::Restore { file, .. } = &d.mode {
+                    ui.label(RichText::new("Open Protected Backup").size(22.0).color(NAVY));
+                    ui.add_space(8.0);
+                    ui.label(format!("“{file}” is protected with a password. Type it to open the backup."));
+                    ui.add_space(10.0);
+                    let r = field(ui, "Password", &mut d.password, true);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                } else {
+                    ui.label(RichText::new("Save a Backup").size(22.0).color(NAVY));
+                    ui.add_space(8.0);
+                    ui.label("A backup holds all your accounts, transactions, budgets and reports. Keep it somewhere safe.");
+                    ui.add_space(10.0);
+                    ui.checkbox(&mut d.protect, "Protect this backup with a password");
+                    if d.protect {
+                        ui.add_space(8.0);
+                        field(ui, &format!("Password (at least {MIN_PASSWORD} characters)"), &mut d.password, true);
+                        ui.add_space(4.0);
+                        let r = field(ui, "Type it again", &mut d.confirm, false);
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            go = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Write it down: without the password nobody, including Checken, can open this backup.").color(ORANGE));
+                    } else {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Without a password, anyone who gets the file can read it.").color(MUTED));
+                    }
+                }
+                if let Some(e) = &d.error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(e).color(RED));
+                }
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let label = if restoring { "Open" } else { "Save…" };
+                    let b = egui::Button::new(RichText::new(label).size(15.0).color(Color32::WHITE))
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(110.0, 30.0))
+                        .corner_radius(6.0);
+                    if ui.add(b).clicked() {
+                        go = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).min_size(egui::vec2(90.0, 30.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            return;
+        }
+        if go {
+            match &d.mode {
+                PasswordFor::Backup => {
+                    if d.protect && d.password.chars().count() < MIN_PASSWORD {
+                        d.error = Some(format!("Use at least {MIN_PASSWORD} characters."));
+                    } else if d.protect && d.password != d.confirm {
+                        d.error = Some("The two passwords don't match.".into());
+                    } else {
+                        let pw = if d.protect { Some(d.password.clone()) } else { None };
+                        self.save_backup_file(pw.as_deref());
+                        return;
+                    }
+                }
+                PasswordFor::Restore { path, file } => match crate::model::read_ledger_file(path, Some(&d.password)) {
+                    Ok(ledger) => {
+                        self.pending_restore = Some(PendingRestore { ledger, file: file.clone() });
+                        return;
+                    }
+                    Err(crate::model::ReadError::WrongPassword) => {
+                        d.error = Some("That password doesn't open this backup.".into());
+                        d.password.clear();
+                    }
+                    Err(e) => {
+                        self.status = format!("Couldn't restore {}: {e}.", path.display());
+                        return;
+                    }
+                },
+            }
+        }
+        self.pending_password = Some(d);
     }
 
     /// The "Restore from Backup?" confirmation.
@@ -323,10 +477,12 @@ impl App {
         if restore && !close {
             let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
             let safety = data_path().with_file_name(format!("ledger before restore {stamp}.json"));
-            if let Err(e) = self.ledger.save_backup_to(&safety) {
+            if let Err(e) = self.ledger.save_safety_to(&safety) {
                 self.status = format!("Didn't restore: couldn't keep a safety copy first ({e}).");
                 return;
             }
+            // A data file that couldn't be unlocked is kept, set aside.
+            crate::model::set_aside_locked_file();
             // This computer's Bank Sync key and bank server always stay: a
             // backup (even an older one that still holds a key, or one someone
             // else sent) can't tie this Checken's banks to another account.
@@ -420,6 +576,9 @@ impl App {
     fn purge_all(&mut self, sample: bool) {
         // A screenshot run never touches the person's files.
         if self.shot.is_none() {
+            // Purging erases everything, a data file that couldn't be
+            // unlocked included; after it Checken saves again.
+            crate::model::set_aside_locked_file();
             // The folder itself stays (only what's in it goes), so a Finder
             // window open on it keeps showing it, with the new ledger.json.
             if let Some(dir) = data_path().parent() {
