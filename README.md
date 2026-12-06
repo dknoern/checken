@@ -119,8 +119,17 @@ and unlink a bank.
 | Windows and Linux | `~/.checken/` (in your home folder) |
 
 Everything is in `ledger.json` in that folder, saved automatically as you work, along with
-safety copies made before imports and restores. Use **File ▸ Save a Backup…** to keep a copy
-somewhere else.
+safety copies made before imports and restores. **File ▸ Show Data File in Finder** opens the
+folder. Use **File ▸ Save a Backup…** to keep a copy somewhere else.
+
+`ledger.json` and its safety copies are **encrypted** (AES-256-GCM). The key is kept in your
+computer's password store (the macOS Keychain, Windows Credential Manager, or the Linux keyring),
+so Checken opens them without a password, but a copied file can't be read anywhere else. After an
+update, the Mac may ask once whether Checken may use the Keychain: choose **Always Allow**.
+
+Backups can be **protected with a password** (tick the box in **Save a Backup…**). A protected
+backup opens on any computer, but only with its password, and nobody can recover a forgotten one.
+Without a password, a backup is plain, readable JSON.
 
 ### Purge All Data (for developers)
 
@@ -178,6 +187,31 @@ To take a picture of the window without changing any data (useful for docs and c
 ./target/release/Checken --screenshot shot.png
 POCKET_LEDGER_VIEW=budget ./target/release/Checken --screenshot budget.png   # home, reports, categories…
 ```
+
+### Command-line options
+
+Run these with Checken closed. In an installed Mac app, the program is
+`/Applications/Checken.app/Contents/MacOS/Checken`; in a build, it's `./target/release/Checken`.
+
+```sh
+Checken --decrypt ~/Desktop/ledger-readable.json                 # readable copy of your data file
+Checken --decrypt out.json "Checken Backup 2026-12-05.json"      # …or of a backup / safety copy
+Checken --encrypt ~/Desktop/ledger-readable.json                 # make an edited copy your data again
+Checken --backup ~/Documents/checken-backup.json                 # save a plain backup
+Checken --backup ~/Documents/checken-backup.json --password      # save a password-protected backup
+```
+
+- `--decrypt <out.json> [<in.json>]` writes a readable copy of the data file, or of the file you
+  name (it asks for a protected backup's password). It won't overwrite an existing file. The copy
+  **isn't encrypted**, so delete it when you're done.
+- `--encrypt <in.json>` makes a readable ledger file (one `--decrypt` wrote) Checken's data file
+  again, encrypted. Your current data is kept first as `ledger before --encrypt <time>.json`.
+- `--backup <file.json> [--password]` saves a backup, optionally asking for a password (8+ characters,
+  typed twice).
+- For scripts and testing, these settings can be given as environment variables:
+  - `CHECKEN_PASSWORD` supplies the password instead of asking.
+  - `CHECKEN_DATA_DIR` uses another data folder instead of the real one.
+  - `CHECKEN_KEYCHAIN_SERVICE` uses another Keychain entry instead of the real one.
 
 ### Project layout
 
