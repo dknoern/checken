@@ -306,6 +306,24 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   it only mentions a newer version in the status line.
 - Help › Checken Website opens checken.org.
 
+## Category filter (register filter bar)
+
+- The filter bar reads Date · Accounts · Category · Status · Clear Filters, on all three tabs
+  (Transactions, Spending, Income), for one account or All Transactions.
+- Category starts at "All Categories". Its list shows the categories as a tree (subcategories
+  indented), then Uncategorized: every category on Transactions, spending categories on Spending,
+  income categories on Income.
+- Choosing a category shows only lines in it or its subcategories (a split counts when any of its
+  lines does); the item count and total follow. Clicking a row of the Spending/Income chart sets the
+  same filter, so the pull-down shows the chart's choice.
+- Switching tabs keeps the category when the new tab lists it, otherwise goes back to All
+  Categories. Clear Filters resets it. Check hook: CHECKEN_CAT_FILTER=<category name>.
+- A register opens with no filter on: All Dates, All Accounts, All Categories, Any Status.
+- Clear Filters (green) shows only while a filter is on, as in Quicken: a date range, a status, a
+  category, search text, or a group of accounts ("All Banking Accounts") in place of All Accounts.
+  A single account's own register doesn't count. Clicking it puts every filter back (a group of
+  accounts goes back to All Accounts) and the button disappears.
+
 ## Sorting the register (click a column heading)
 
 - Every register heading sorts: the status dot, Date, Check #, Payee, Category, Amount, Balance and

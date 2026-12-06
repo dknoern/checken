@@ -172,6 +172,28 @@ impl App {
         t.transfer.is_none() && t.parts().iter().any(|(c, _)| !is_transfer_category(c) && self.ledger.category_kind(c) != Some(CatKind::Income))
     }
 
+    /// Whether any filter is narrowing the register: a date range, a status,
+    /// a category, search text, or a group of accounts in place of All
+    /// Accounts. A single account's own register doesn't count.
+    pub(super) fn filters_on(&self) -> bool {
+        self.date_filter != DateFilter::All
+            || self.status_filter != StatusFilter::Any
+            || self.cat_filter.is_some()
+            || !self.search.trim().is_empty()
+            || (self.acct_filter.is_none() && self.scope.is_some())
+    }
+
+    /// Whether the open tab's Category pull-down lists this category: every
+    /// one on Transactions, spending ones on Spending, income ones on Income.
+    /// A name only the chart uses (a transfer, say) counts as offered.
+    fn tab_offers(&self, name: &str) -> bool {
+        match (self.reg_tab, self.ledger.category_kind(name)) {
+            (RegTab::Transactions, _) | (_, None) => true,
+            (RegTab::Income, Some(k)) => k == CatKind::Income,
+            (RegTab::Spending, Some(k)) => k != CatKind::Income,
+        }
+    }
+
     /// The category name a split line shows (empty means Uncategorized).
     fn part_name(c: &str) -> String {
         if c.is_empty() { "Uncategorized".into() } else { c.to_string() }
@@ -201,7 +223,10 @@ impl App {
             };
             let cat_ok = !use_cat_filter
                 || self.cat_filter.as_ref().is_none_or(|c| {
-                    *c == self.chart_name(t, r.account) || t.splits.iter().any(|s| cat_top(&Self::part_name(&s.category)) == c.as_str())
+                    *c == self.chart_name(t, r.account)
+                        || t.splits.iter().any(|s| cat_top(&Self::part_name(&s.category)) == c.as_str())
+                        // The Category pull-down: a category takes in its subcategories.
+                        || (t.transfer.is_none() && t.parts().iter().any(|(p, _)| cat_within(&Self::part_name(p), c)))
                 });
             tab_ok
                 && cat_ok
@@ -288,7 +313,10 @@ impl App {
                 for (tab, label) in [(RegTab::Transactions, "Transactions"), (RegTab::Spending, "Spending"), (RegTab::Income, "Income")] {
                     if tab_pill(ui, label, self.reg_tab == tab).clicked() && self.reg_tab != tab {
                         self.reg_tab = tab;
-                        self.cat_filter = None;
+                        // Keep the chosen category when the new tab still offers it.
+                        if self.cat_filter.as_deref().is_some_and(|c| !self.tab_offers(c)) {
+                            self.cat_filter = None;
+                        }
                     }
                 }
                 right_or_after(ui, 320.0, |ui| {
@@ -297,7 +325,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("date_filter").width(220.0).selected_text(self.date_filter.label()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("date_filter").width(170.0).selected_text(self.date_filter.label()).show_ui(ui, |ui| {
                     for f in DateFilter::ALL {
                         ui.selectable_value(&mut self.date_filter, f, f.label());
                     }
@@ -309,7 +337,7 @@ impl App {
                 };
                 let mut pick: Option<Option<u32>> = None;
                 let mut pick_scope: Option<Scope> = None;
-                egui::ComboBox::from_id_salt("acct_filter").width(240.0).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("acct_filter").width(200.0).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
                     if ui.selectable_label(self.acct_filter.is_none() && self.scope.is_none(), "All Accounts").clicked() {
                         pick = Some(None);
                     }
@@ -346,12 +374,32 @@ impl App {
                 if let Some(s) = pick_scope {
                     self.open_scope(s);
                 }
-                egui::ComboBox::from_id_salt("status_filter").width(160.0).selected_text(self.status_filter.label()).show_ui(ui, |ui| {
+                // Category, between Accounts and Status, as in Quicken.
+                let cat_label = self.cat_filter.clone().unwrap_or_else(|| "All Categories".into());
+                let mut cat_pick: Option<Option<String>> = None;
+                egui::ComboBox::from_id_salt("cat_filter").width(180.0).height(500.0).selected_text(cat_label).show_ui(ui, |ui| {
+                    if ui.selectable_label(self.cat_filter.is_none(), "All Categories").clicked() {
+                        cat_pick = Some(None);
+                    }
+                    ui.separator();
+                    let names: Vec<String> = self.ledger.categories.iter().map(|c| c.name.clone()).filter(|n| self.tab_offers(n)).collect();
+                    for name in names.iter().map(String::as_str).chain(["Uncategorized"]) {
+                        let on = self.cat_filter.as_deref() == Some(name);
+                        if ui.selectable_label(on, tree_label(name)).on_hover_text(name).clicked() {
+                            cat_pick = Some(Some(name.to_string()));
+                        }
+                    }
+                });
+                if let Some(p) = cat_pick {
+                    self.cat_filter = p;
+                }
+                egui::ComboBox::from_id_salt("status_filter").width(130.0).selected_text(self.status_filter.label()).show_ui(ui, |ui| {
                     for f in StatusFilter::ALL {
                         ui.selectable_value(&mut self.status_filter, f, f.label());
                     }
                 });
-                if green_button(ui, "Clear Filters").clicked() {
+                // As in Quicken, Clear Filters is only there while a filter is on.
+                if self.filters_on() && green_button(ui, "Clear Filters").clicked() {
                     clear = true;
                 }
                 let count = RichText::new(format!("{} items ({})", rows.len(), num(shown_total))).color(Color32::from_gray(80));
@@ -366,6 +414,11 @@ impl App {
             self.status_filter = StatusFilter::Any;
             self.search.clear();
             self.cat_filter = None;
+            // A group of accounts ("All Banking Accounts") goes back to All Accounts;
+            // a single account's register stays that account's.
+            if self.acct_filter.is_none() {
+                self.scope = None;
+            }
         }
 
         if self.reg_tab != RegTab::Transactions {

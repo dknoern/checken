@@ -178,12 +178,14 @@ impl App {
             acct_filter,
             scope: None,
             reg_tab: if env == "spending" { register::RegTab::Spending } else { register::RegTab::Transactions },
-            date_filter: register::DateFilter::ThisYear,
+            // All Dates, as Quicken opens a register, so no filter is on.
+            date_filter: register::DateFilter::All,
             status_filter: register::StatusFilter::Any,
             // Newest first, as Quicken opens a register. CHECKEN_SORT=<column>[-up|-down] for checks.
             reg_sort: register::SortCol::from_env(),
             home: Default::default(),
-            cat_filter: None,
+            // CHECKEN_CAT_FILTER=<category> opens with that category chosen, for checks.
+            cat_filter: std::env::var("CHECKEN_CAT_FILTER").ok().filter(|c| !c.is_empty()),
             search: String::new(),
             selected: None,
             selected_acct: None,

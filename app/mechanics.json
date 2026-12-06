@@ -29,5 +29,9 @@
   {"name": "payment confirmation poll interval", "group": "billing", "value": 3, "unit": "seconds", "source": "src/app/plaid_ui.rs plaid_start_checkout"},
   {"name": "payment wait limit", "group": "billing", "value": 30, "unit": "minutes", "source": "src/app/plaid_ui.rs plaid_start_checkout"},
   {"name": "server re-reads subscription from Stripe at most every", "group": "billing", "value": 60, "unit": "seconds", "source": "node/billing.js refresh"},
-  {"name": "webhook signature tolerance", "group": "billing", "value": 300, "unit": "seconds", "source": "node/billing.js verifySignature"}
+  {"name": "webhook signature tolerance", "group": "billing", "value": 300, "unit": "seconds", "source": "node/billing.js verifySignature"},
+  {"name": "register filter bar order", "group": "register", "value": "Date, Accounts, Category, Status, Clear Filters", "source": "person's request (Category between All Accounts and Any Status on Transactions, Spending and Income); src/app/register.rs register"},
+  {"name": "Clear Filters shown only while a filter is on", "group": "register", "value": true, "source": "attachments/picture-49.png (no filter, no button) and picture-50.png (All Banking Accounts, button shown); src/app/register.rs filters_on"},
+  {"name": "register opening date filter", "group": "register", "value": "All Dates", "source": "attachments/picture-49.png"},
+  {"name": "category filter takes in subcategories", "group": "register", "value": true, "source": "src/app/register.rs visible_rows (cat_within)"}
 ]}
