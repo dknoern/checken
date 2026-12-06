@@ -344,14 +344,16 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 ## Home dashboard (Home tab)
 
 - A light grey page of white cards, as Quicken's Dashboard (not configurable yet). Three columns
-  when wide, two, then one as the window narrows:
-  Budget (this month: budgeted income and expenses with the actual amount as a bar; Surplus/To go,
-  Left/Over in red) · Income & Expense (last 3 months, income dark blue, expense light blue, with
-  totals and net) · Net Worth (last 12 month-ends and today: net worth line over grey, assets
-  green, liabilities red) · Spending by Category (this month, top 7 + Other, ring chart with
-  percent tags) · Recent Transactions (two columns wide) · Account Balances (click to open the
-  register) · Top Spending Payees (quarter to date, top 10) · Uncategorized Transactions
-  (last 90 days; click to open it in the register).
+  when wide, two, then one as the window narrows. In order (the person's arrangement):
+  Spending by Category (this month, top 7 + Other, ring chart with percent tags) · Income &
+  Expense (last 3 months, income dark blue, expense light blue, with totals and net) · Net Worth
+  (last 12 month-ends and today: net worth line over grey, assets green, liabilities red) —
+  then Account Balances (click to open the register) · Recent Transactions (two columns wide) —
+  then Budget (this month: budgeted income and expenses with the actual amount as a bar;
+  Surplus/To go, Left/Over in red) · Top Spending Payees (quarter to date, top 10) ·
+  Uncategorized Transactions (last 90 days; click to open it in the register).
+  Each row is as tall as its tallest card (Spending and Recent 420, Budget and the charts 300,
+  the rest 330); the shorter cards in a row stretch to match.
 - Recent Transactions: period picker (Last 30 Days, Last 90 Days (default), This Year, Last 12
   Months, All Dates), a search box matching payee, category, account, memo, check number or
   amount, and headings Date, Payee, Category, Account, Amount that sort when clicked (again to
@@ -361,6 +363,22 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   Category and Account columns.
   Check hooks: CHECKEN_HOME_SORT=<date|payee|category|account|amount>[-up|-down],
   CHECKEN_HOME_SEARCH=<text>, CHECKEN_HOME_PERIOD=<30|90|year|12|all>.
+- Back to Home: a register opened by clicking a line on Home (Recent or Uncategorized) shows a blue
+  "‹ Back to Home" link above its title. Opening it there also makes sure the line is visible (Dates
+  or Status widened if they'd hide it, search cleared, Transactions tab). The link returns to Home
+  with that line highlighted in the register's selection blue and scrolled into view (a third of
+  the way down the list); the period, search and sort are as you left them. The highlight stays
+  until another line is opened from Home. The link goes away once the register shows anything else
+  (another account, a group, another screen). Check hook: CHECKEN_HOME_PICK=<payee> (newest line
+  with that payee; with POCKET_LEDGER_VIEW=home it shows Home on the way back).
+- Drilling down: each line of Spending by Category opens All Transactions (all accounts,
+  Transactions tab, any status) with Dates = This Month and that category chosen in the Category
+  pull-down (its subcategories included). "Other" opens the Spending tab for This Month with All
+  Categories. Each line of Top Spending Payees opens All Transactions with Dates = This Quarter (from
+  the first of the calendar quarter, a new choice in the Dates list) and the payee typed in the
+  search box; "(No payee)" isn't clickable. Lines light up under the pointer. Both show Clear
+  Filters and the "‹ Back to Home" link. Check hook: CHECKEN_HOME_DRILL=category:<name> | payee:<name>.
+- The item count reads "1 item" / "n items".
 
 ## Encryption (data file, safety copies, password-protected backups)
 

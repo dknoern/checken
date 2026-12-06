@@ -17,31 +17,42 @@ pub enum DateFilter {
     All,
     ThisMonth,
     LastMonth,
+    ThisQuarter,
     Last30,
     Last90,
     ThisYear,
 }
 
 impl DateFilter {
-    const ALL: [DateFilter; 6] =
-        [DateFilter::ThisYear, DateFilter::ThisMonth, DateFilter::LastMonth, DateFilter::Last30, DateFilter::Last90, DateFilter::All];
+    const ALL: [DateFilter; 7] = [
+        DateFilter::ThisYear,
+        DateFilter::ThisMonth,
+        DateFilter::LastMonth,
+        DateFilter::ThisQuarter,
+        DateFilter::Last30,
+        DateFilter::Last90,
+        DateFilter::All,
+    ];
     fn label(self) -> &'static str {
         match self {
             DateFilter::All => "All Dates",
             DateFilter::ThisMonth => "This Month",
             DateFilter::LastMonth => "Last Month",
+            DateFilter::ThisQuarter => "This Quarter",
             DateFilter::Last30 => "Last 30 Days",
             DateFilter::Last90 => "Last 90 Days",
             DateFilter::ThisYear => "This Year",
         }
     }
-    fn keeps(self, d: NaiveDate) -> bool {
+    pub fn keeps(self, d: NaiveDate) -> bool {
         let t = today();
         let m = first_of_month(t);
         match self {
             DateFilter::All => true,
             DateFilter::ThisMonth => d >= m,
             DateFilter::LastMonth => d >= m - chrono::Months::new(1) && d < m,
+            // From the first of this calendar quarter, as Top Spending Payees counts.
+            DateFilter::ThisQuarter => d >= m - chrono::Months::new(m.month0() % 3),
             DateFilter::Last30 => d >= t - chrono::Days::new(30),
             DateFilter::Last90 => d >= t - chrono::Days::new(90),
             DateFilter::ThisYear => d.year() == t.year(),
@@ -112,7 +123,7 @@ impl StatusFilter {
             StatusFilter::Reconciled => "Reconciled",
         }
     }
-    fn keeps(self, c: Cleared) -> bool {
+    pub fn keeps(self, c: Cleared) -> bool {
         match self {
             StatusFilter::Any => true,
             StatusFilter::Uncleared => c == Cleared::No,
@@ -302,6 +313,14 @@ impl App {
                 (title, format!("Account Group ({n} {plural})"), "Total", total)
             }
         };
+        // Opened from Home (a transaction, category or payee): a way back, above the title.
+        if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
+            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Home").size(14.0).color(ACCENT)).frame(false));
+            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Home screen, with this transaction highlighted").clicked() {
+                self.back_to_home();
+            }
+            ui.add_space(-2.0);
+        }
         page_title(ui, &title, &subtitle, Some((label, money(total), amount_color(total))));
         ui.add_space(10.0);
 
@@ -402,7 +421,7 @@ impl App {
                 if self.filters_on() && green_button(ui, "Clear Filters").clicked() {
                     clear = true;
                 }
-                let count = RichText::new(format!("{} items ({})", rows.len(), num(shown_total))).color(Color32::from_gray(80));
+                let count = RichText::new(format!("{} item{} ({})", rows.len(), if rows.len() == 1 { "" } else { "s" }, num(shown_total))).color(Color32::from_gray(80));
                 let w = ui.painter().layout_no_wrap(count.text().to_string(), FontId::proportional(14.0), Color32::BLACK).size().x;
                 right_or_after(ui, w, |ui| {
                     ui.add(egui::Label::new(count).extend());

@@ -20,6 +20,10 @@ const PILL_FG: Color32 = Color32::from_rgb(0x2f, 0x76, 0xc5);
 const INCOME_BAR: Color32 = Color32::from_rgb(0x5b, 0x8d, 0xbd);
 const EXPENSE_BAR: Color32 = Color32::from_rgb(0xa9, 0xca, 0xea);
 const PAYEE_BAR: Color32 = Color32::from_rgb(0x2f, 0x5f, 0xb3);
+/// The line opened in the register, in the register's own selection blue.
+const PICKED: Color32 = Color32::from_rgb(0xd3, 0xe3, 0xfa);
+/// A line under the pointer that opens something.
+const HOVER: Color32 = Color32::from_rgb(0xee, 0xf4, 0xfc);
 
 /// The column Recent Transactions is sorted by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +89,11 @@ pub struct HomeState {
     pub search: String,
     pub sort: (RecentSort, bool),
     pub period: RecentPeriod,
+    /// The transaction last opened from the dashboard; it stays highlighted.
+    pub picked: Option<u64>,
+    /// Scroll the Recent / Uncategorized lists to it once, on the way back.
+    pub scroll_recent: bool,
+    pub scroll_uncat: bool,
 }
 
 impl Default for HomeState {
@@ -115,7 +124,14 @@ impl Default for HomeState {
             Ok("all") => RecentPeriod::All,
             _ => RecentPeriod::Last90,
         };
-        HomeState { search: std::env::var("CHECKEN_HOME_SEARCH").unwrap_or_default(), sort, period }
+        HomeState {
+            search: std::env::var("CHECKEN_HOME_SEARCH").unwrap_or_default(),
+            sort,
+            period,
+            picked: None,
+            scroll_recent: false,
+            scroll_uncat: false,
+        }
     }
 }
 
@@ -124,7 +140,16 @@ enum Nav {
     View(View),
     Account(u32),
     Txn(u32, u64),
+    /// All Transactions for one category this month (Spending by Category).
+    Category(String),
+    /// All Transactions for one payee this quarter (Top Spending Payees).
+    Payee(String),
 }
+
+/// Spending by Category's last slice, holding the smaller categories.
+const OTHER: &str = "Other";
+/// Top Spending Payees' name for lines with no payee (not searchable).
+const NO_PAYEE: &str = "(No payee)";
 
 #[derive(Clone, Copy)]
 enum Card {
@@ -139,13 +164,15 @@ enum Card {
 }
 
 impl Card {
+    /// Left to right, top to bottom: Spending by Category first, Account
+    /// Balances beside Recent Transactions, Budget on the third row.
     const ORDER: [Card; 8] = [
-        Card::Budget,
+        Card::Spending,
         Card::IncomeExpense,
         Card::NetWorth,
-        Card::Spending,
-        Card::Recent,
         Card::Balances,
+        Card::Recent,
+        Card::Budget,
         Card::Payees,
         Card::Uncategorized,
     ];
@@ -213,19 +240,58 @@ impl App {
         match nav {
             Some(Nav::View(v)) => self.go(v),
             Some(Nav::Account(a)) => self.open_register(Some(a)),
-            Some(Nav::Txn(a, id)) => {
-                self.open_register(Some(a));
-                // Make sure the line is in the register's date range.
-                if let Some(t) = self.ledger.transactions.iter().find(|t| t.id == id)
-                    && t.date.year() != today().year()
-                {
-                    self.date_filter = register::DateFilter::All;
-                }
-                self.selected = Some(id);
-                self.selected_acct = Some(a);
-            }
+            Some(Nav::Txn(a, id)) => self.open_from_home(a, id),
+            Some(Nav::Category(c)) => self.drill_down(register::DateFilter::ThisMonth, Some(c), None),
+            Some(Nav::Payee(p)) => self.drill_down(register::DateFilter::ThisQuarter, None, Some(p)),
             None => {}
         }
+    }
+
+    /// Opens All Transactions with only the lines behind a dashboard figure:
+    /// one category over the card's dates, or one payee's (shown as the search,
+    /// so it's plain to see and clear). "Other" in Spending by Category opens
+    /// the Spending tab for the month. Back to Home returns.
+    pub(super) fn drill_down(&mut self, dates: register::DateFilter, category: Option<String>, payee: Option<String>) {
+        self.open_register(None);
+        self.date_filter = dates;
+        self.status_filter = register::StatusFilter::Any;
+        self.selected = None;
+        self.form = None;
+        let other = category.as_deref() == Some(OTHER);
+        self.reg_tab = if other { register::RegTab::Spending } else { register::RegTab::Transactions };
+        self.cat_filter = category.filter(|_| !other);
+        self.search = payee.unwrap_or_default();
+        self.back_home = Some(None);
+    }
+
+    /// Opens a transaction picked on the dashboard in its account's register,
+    /// selected, with a "Back to Home" link that returns to it.
+    pub(super) fn open_from_home(&mut self, account: u32, id: u64) {
+        self.open_register(Some(account));
+        // Make sure the line passes the register's filters.
+        if let Some(t) = self.ledger.transactions.iter().find(|t| t.id == id) {
+            if !self.date_filter.keeps(t.date) {
+                self.date_filter = register::DateFilter::All;
+            }
+            if !self.status_filter.keeps(t.cleared) {
+                self.status_filter = register::StatusFilter::Any;
+            }
+        }
+        self.search.clear();
+        self.cat_filter = None;
+        self.reg_tab = register::RegTab::Transactions;
+        self.selected = Some(id);
+        self.selected_acct = Some(account);
+        self.home.picked = Some(id);
+        self.back_home = Some(Some(account));
+    }
+
+    /// The "Back to Home" link: the dashboard again, the transaction that was
+    /// opened from it highlighted and scrolled into view.
+    pub(super) fn back_to_home(&mut self) {
+        self.go(View::Home);
+        self.home.scroll_recent = true;
+        self.home.scroll_uncat = true;
     }
 
     fn dash_card(&mut self, ui: &mut egui::Ui, card: Card, rect: Rect) -> Option<Nav> {
@@ -410,7 +476,7 @@ impl App {
         if rows.len() > 8 {
             let other: f64 = rows[7..].iter().map(|r| r.1).sum();
             rows.truncate(7);
-            rows.push(("Other".into(), other));
+            rows.push((OTHER.into(), other));
         }
         let total: f64 = rows.iter().map(|r| r.1).sum();
         let (shell, body) = card_shell(ui, rect, "Spending by Category", &format!("Total: {}  ·  This Month", money(total)));
@@ -449,6 +515,16 @@ impl App {
                 break;
             }
             let cy = y + row_h / 2.0;
+            // Each line opens the transactions behind it.
+            let hit = Rect::from_min_max(pos2(list.left() - 6.0, y), pos2(list.right() + 4.0, y + row_h - 1.0));
+            let resp = ui.interact(hit, ui.scope_id().with(("spend_row", i)), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(hit, 3.0, HOVER);
+            }
+            let tip = if name == OTHER { "Show this month's spending".to_string() } else { format!("Show this month's {name} transactions") };
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                nav = Some(Nav::Category(name.clone()));
+            }
             p.circle_filled(pos2(list.left() + 7.0, cy), 6.0, slice_color(i));
             let pct = format!("{:.2}%", v / total * 100.0);
             let pg = p.layout_no_wrap(pct, FontId::proportional(13.5), Color32::from_gray(25));
@@ -592,13 +668,24 @@ impl App {
             return None;
         }
         let this_year = t.year();
-        egui::ScrollArea::vertical().id_salt("recent_scroll").auto_shrink([false, false]).show_rows(&mut lu, row_h, n, |ui, range| {
+        let picked = self.home.picked;
+        let mut area = egui::ScrollArea::vertical().id_salt("recent_scroll").auto_shrink([false, false]);
+        if std::mem::take(&mut self.home.scroll_recent)
+            && let Some(k) = rows.iter().position(|(i, _, _)| Some(self.ledger.transactions[*i].id) == picked)
+        {
+            // Bring the line back into view, a little below the top.
+            area = area.vertical_scroll_offset((k as f32 * row_h - list.height() / 3.0).max(0.0));
+        }
+        area.show_rows(&mut lu, row_h, n, |ui, range| {
             for k in range {
                 let (i, cat, acct) = &rows[k];
                 let x = &self.ledger.transactions[*i];
                 let (r, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                 let p = ui.painter();
-                if resp.hovered() {
+                if picked == Some(x.id) {
+                    // The line opened from here, as the register selects it.
+                    p.rect_filled(r, 0.0, PICKED);
+                } else if resp.hovered() {
                     p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
                 } else if k % 2 == 1 {
                     p.rect_filled(r, 0.0, Color32::from_gray(248));
@@ -674,7 +761,7 @@ impl App {
                 .sum();
             if spent > 0.0 {
                 all += spent;
-                *by.entry(if x.payee.is_empty() { "(No payee)".into() } else { x.payee.clone() }).or_insert(0.0) += spent;
+                *by.entry(if x.payee.is_empty() { NO_PAYEE.into() } else { x.payee.clone() }).or_insert(0.0) += spent;
             }
         }
         let mut rows: Vec<(String, f64)> = by.into_iter().collect();
@@ -691,8 +778,20 @@ impl App {
         let row_h = ((body.height() + 6.0) / rows.len() as f32).min(28.0);
         let name_w = (body.width() * 0.38).min(190.0);
         let amt_w = 92.0;
+        let mut nav = None;
         for (k, (name, v)) in rows.iter().enumerate() {
             let cy = body.top() - 2.0 + row_h * (k as f32 + 0.5);
+            // Each payee opens its transactions this quarter.
+            if name != NO_PAYEE {
+                let hit = Rect::from_min_max(pos2(body.left() - 6.0, cy - row_h / 2.0), pos2(body.right() + 6.0, cy + row_h / 2.0 - 1.0));
+                let resp = ui.interact(hit, ui.scope_id().with(("payee_row", k)), Sense::click());
+                if resp.hovered() {
+                    p.rect_filled(hit, 3.0, HOVER);
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Show {name} transactions this quarter")).clicked() {
+                    nav = Some(Nav::Payee(name.clone()));
+                }
+            }
             truncated(&p, pos2(body.left(), cy), name_w - 10.0, name, FontId::proportional(14.0), Color32::from_gray(25), false);
             let track = Rect::from_min_max(pos2(body.left() + name_w, cy - 3.5), pos2(body.right() - amt_w - 6.0, cy + 3.5));
             p.rect_filled(track, 3.5, Color32::from_gray(232));
@@ -701,7 +800,7 @@ impl App {
             p.rect_filled(bar, 3.5, PAYEE_BAR);
             p.text(pos2(body.right(), cy), Align2::RIGHT_CENTER, money(*v), FontId::proportional(14.0), Color32::from_gray(25));
         }
-        None
+        nav
     }
 
     fn uncategorized_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
@@ -725,12 +824,21 @@ impl App {
         lu.spacing_mut().item_spacing.y = 0.0;
         let mut nav = None;
         let this_year = t.year();
-        egui::ScrollArea::vertical().id_salt("uncat_scroll").auto_shrink([false, false]).show_rows(&mut lu, 48.0, n, |ui, range| {
+        let picked = self.home.picked;
+        let mut area = egui::ScrollArea::vertical().id_salt("uncat_scroll").auto_shrink([false, false]);
+        if std::mem::take(&mut self.home.scroll_uncat)
+            && let Some(k) = idx.iter().position(|&i| Some(self.ledger.transactions[i].id) == picked)
+        {
+            area = area.vertical_scroll_offset((k as f32 * 48.0 - list.height() / 3.0).max(0.0));
+        }
+        area.show_rows(&mut lu, 48.0, n, |ui, range| {
             for k in range {
                 let x = &self.ledger.transactions[idx[k]];
                 let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 48.0), Sense::click());
                 let p = ui.painter();
-                if resp.hovered() {
+                if picked == Some(x.id) {
+                    p.rect_filled(r, 0.0, PICKED);
+                } else if resp.hovered() {
                     p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
                 }
                 p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Color32::from_gray(236)));

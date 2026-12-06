@@ -33,5 +33,8 @@
   {"name": "register filter bar order", "group": "register", "value": "Date, Accounts, Category, Status, Clear Filters", "source": "person's request (Category between All Accounts and Any Status on Transactions, Spending and Income); src/app/register.rs register"},
   {"name": "Clear Filters shown only while a filter is on", "group": "register", "value": true, "source": "attachments/picture-49.png (no filter, no button) and picture-50.png (All Banking Accounts, button shown); src/app/register.rs filters_on"},
   {"name": "register opening date filter", "group": "register", "value": "All Dates", "source": "attachments/picture-49.png"},
+  {"name": "Back to Home returns line scrolled to this share of the list height from the top", "group": "home", "value": 0.33, "source": "person's request (return to Home with the transaction still highlighted); src/app/home.rs recent_card"},
+  {"name": "Spending by Category drill-down dates", "group": "home", "value": "This Month", "source": "person's request (drill down to All Transactions); matches the card's own period; src/app/home.rs drill_down"},
+  {"name": "Top Spending Payees drill-down dates", "group": "home", "value": "This Quarter (calendar quarter to date)", "source": "person's request; matches the card's Quarter to Date; src/app/register.rs DateFilter::ThisQuarter"},
   {"name": "category filter takes in subcategories", "group": "register", "value": true, "source": "src/app/register.rs visible_rows (cat_within)"}
 ]}

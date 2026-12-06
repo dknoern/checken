@@ -103,6 +103,10 @@ struct App {
     pending_purge: Option<filemenu::PurgeDialog>,
     /// The password window: Save a Backup, or opening a protected backup.
     pending_password: Option<filemenu::PasswordDialog>,
+    /// The register opened from a transaction on Home shows "Back to Home"
+    /// (the register it opened: an account, or None for All Transactions; it
+    /// goes when the register shows anything else).
+    back_home: Option<Option<u32>>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -221,6 +225,7 @@ impl App {
             } else {
                 None
             },
+            back_home: None,
             updates: updates::Updates::default(),
             pending_import: None,
             pending_dedupe: None,
@@ -283,6 +288,28 @@ impl App {
         if std::env::var("CHECKEN_PURGE").as_deref() == Ok("1") {
             app.pending_purge = Some(filemenu::PurgeDialog::default());
         }
+        // CHECKEN_HOME_PICK=<payee> acts as if the newest line with that payee was
+        // clicked on Home: the register with Back to Home, or with
+        // POCKET_LEDGER_VIEW=home, Home on the way back (for checks).
+        if let Ok(payee) = std::env::var("CHECKEN_HOME_PICK") {
+            let pick = app.ledger.transactions.iter().filter(|t| t.payee == payee).max_by_key(|t| (t.date, t.id)).map(|t| (t.account, t.id));
+            if let Some((account, id)) = pick {
+                let home = app.view == View::Home;
+                app.open_from_home(account, id);
+                if home {
+                    app.back_to_home();
+                }
+            }
+        }
+        // CHECKEN_HOME_DRILL=category:<name> | payee:<name> acts as a click on that
+        // line of Spending by Category / Top Spending Payees (for checks).
+        if let Ok(v) = std::env::var("CHECKEN_HOME_DRILL") {
+            match v.split_once(':') {
+                Some(("category", c)) => app.drill_down(register::DateFilter::ThisMonth, Some(c.to_string()), None),
+                Some(("payee", p)) => app.drill_down(register::DateFilter::ThisQuarter, None, Some(p.to_string())),
+                _ => {}
+            }
+        }
         // CHECKEN_DEDUPE=1 opens the Remove Duplicate Imports check at start.
         if std::env::var("CHECKEN_DEDUPE").as_deref() == Ok("1") {
             app.find_import_duplicates();
@@ -295,12 +322,14 @@ impl App {
             self.view = view;
             self.form = None;
             self.confirm_delete = false;
+            self.back_home = None;
         }
     }
 
     /// Show the register for one account (or all of them).
     fn open_register(&mut self, account: Option<u32>) {
         self.view = View::Register;
+        self.back_home = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -315,6 +344,7 @@ impl App {
     /// when "Savings" or "Banking" is selected.
     fn open_scope(&mut self, scope: Scope) {
         self.view = View::Register;
+        self.back_home = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);
