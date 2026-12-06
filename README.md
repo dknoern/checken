@@ -42,12 +42,17 @@
 
 | Home | Budgets |
 | --- | --- |
-| <img src="app/docs/images/home.png" alt="Home: net worth, income, spending and account balances"> | <img src="app/docs/images/budget.png" alt="Budgets: monthly plan with progress bars"> |
+| <img src="app/docs/images/home.png" alt="Home dashboard: budget, income and expense, net worth, spending by category and recent transactions"> | <img src="app/docs/images/budget.png" alt="Budgets: monthly plan with progress bars"> |
 | **Reports** | **Categories** |
 | <img src="app/docs/images/report.png" alt="Monthly Spending report"> | <img src="app/docs/images/categories.png" alt="Categories with subcategories"> |
 
-- **Home** shows your net worth, this month's income and spending, what's left in the budget,
-  where the money went, and recent transactions.
+- **Home** is a dashboard of cards, like Quicken's:
+  - this month's budget;
+  - income and expenses for the last three months;
+  - net worth over the last year;
+  - spending by category;
+  - recent transactions, which you can search, sort by any column and scroll through;
+  - account balances, top spending payees, and uncategorized transactions.
 - **Budgets** lets you type a plan for each category, copy last month's budget, or start from
   last month's actual spending.
 - **Reports** opens a chart and a detail table for any date range; *Edit* changes what a report

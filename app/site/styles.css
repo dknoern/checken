@@ -235,3 +235,17 @@ h3 { font-size: 20px; margin: 0 0 8px; color: var(--navy); letter-spacing: -.01e
 .repo-desc { color: #9aa4b2; font-size: 15px; }
 .repo-cta { margin-top: 14px; color: #58a6ff; font-weight: 600; }
 @media (max-width: 960px) { .source-inner { grid-template-columns: 1fr; gap: 32px; } }
+
+/* ---------------------------------------------- dashboard look (Home) --- */
+/* The features read like the app's Home dashboard: white cards with a title
+   and a hairline under it, on the same light grey page. */
+#features { background: #f2f3f5; }
+.tour { background: #fff; }
+#features .card { border: 1px solid #dcdee2; border-radius: 8px; padding: 18px 22px 22px; box-shadow: 0 1px 2px rgba(15, 27, 61, .04); }
+#features .card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -20px rgba(15, 27, 61, .35); }
+#features .feature { display: grid; grid-template-columns: 34px 1fr; grid-template-rows: auto 1fr; column-gap: 12px; align-items: center; }
+#features .feature p { align-self: stretch; }
+#features .ficon { width: 34px; height: 34px; border-radius: 8px; margin: 0; }
+#features .ficon svg { width: 19px; height: 19px; }
+#features .feature h3 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+#features .feature p { grid-column: 1 / -1; margin: 14px -22px 0; padding: 14px 22px 0; border-top: 1px solid #e4e5e9; font-size: 15.5px; }
