@@ -209,6 +209,10 @@ pub enum Period {
     Last3,
     YearToDate,
     Last12,
+    /// From the first transaction to the latest.
+    All,
+    /// Dates the person picked (both included).
+    Custom { from: NaiveDate, to: NaiveDate },
 }
 
 /// A report the person saved under My Reports.
@@ -736,6 +740,13 @@ impl Ledger {
     pub fn new_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// The first and latest transaction dates (today for both when there are none).
+    pub fn date_span(&self) -> (NaiveDate, NaiveDate) {
+        let mut dates = self.transactions.iter().map(|t| t.date);
+        let Some(first) = dates.next() else { return (today(), today()) };
+        dates.fold((first, first), |(a, b), d| (a.min(d), b.max(d)))
     }
 
     pub fn account(&self, id: u32) -> Option<&Account> {

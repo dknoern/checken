@@ -529,10 +529,8 @@ impl App {
                     ui.label(RichText::new(ed.kind.blurb()).small().color(MUTED));
                     ui.end_row();
                     label(ui, "Date Range:");
-                    egui::ComboBox::from_id_salt("report_period").selected_text(ed.period.label()).width(200.0).show_ui(ui, |ui| {
-                        for p in Period::ALL {
-                            ui.selectable_value(&mut ed.period, p, p.label());
-                        }
+                    ui.horizontal(|ui| {
+                        super::reports::period_picker(ui, "report_period", &mut ed.period, &self.ledger, 200.0);
                     });
                     ui.end_row();
                     label(ui, "Description:");

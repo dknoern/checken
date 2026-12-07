@@ -317,6 +317,17 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - Choosing a category shows only lines in it or its subcategories (a split counts when any of its
   lines does); the item count and total follow. Clicking a row of the Spending/Income chart sets the
   same filter, so the pull-down shows the chart's choice.
+- The ring works the same way: clicking a slice shows only that category's transactions (clicking
+  the chosen slice again shows every category). The chosen slice sits 6 px further out with the
+  others faded to about a third; the slice under the pointer, or the slice of the table row under
+  the pointer, sits 3 px out, and its row is shaded. Hovering a slice shows its name, value,
+  percent and transaction count.
+- The table's headings CATEGORY, TRANSACTIONS, VALUE and PERCENT sort it; clicking the sorted
+  heading reverses it. Category starts A–Z, the figures largest first; it opens by Value, largest
+  first. Percent sorts with Value (it's the value's share). The sorted heading is blue and
+  semibold with a chevron. Each category keeps its colour and its place in the ring whatever the
+  table's order; ties keep the ring's order. The sort stays while switching tabs and accounts.
+  Check hook: CHECKEN_CAT_SORT=<category|count|value|percent>[-up|-down].
 - Switching tabs keeps the category when the new tab lists it, otherwise goes back to All
   Categories. Clear Filters resets it. Check hook: CHECKEN_CAT_FILTER=<category name>.
 - A register opens with no filter on: All Dates, All Accounts, All Categories, Any Status.
@@ -369,6 +380,61 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   Check hooks: CHECKEN_SORT=<status|date|number|payee|category|amount|balance|account>[-up|-down];
   CHECKEN_SAMPLE=1 shows the sample data in a screenshot run.
 
+## Sorting a report's Details table (Reports, any report)
+
+- Every heading of a report's Details table sorts it (Budget Check-In: Category, Budget, Actual,
+  Difference, % used; Monthly Spending: Category, Spent, Share, Per month; Income & Expense:
+  Month, Income, Expenses, Net, Saved; Net Worth: Month end, Assets, Debts, Net worth, Change).
+- First click: names A–Z, months and dates oldest first, amounts and percents largest first.
+  Second click reverses it. A third click goes back to the report's own order (category tree,
+  months in order). The sorted heading is blue with a chevron (down = descending).
+- Cells sort by what they hold: $ amounts and percents as numbers, "December 2026" and
+  12/31/2026 as dates; blanks ("—") always last. Ties keep the report's order.
+- Subcategories stay under their category, sorted among themselves; total rows ("Total income",
+  "Total expenses", "Total") stay where they are, and each stretch between totals sorts on its
+  own, so income and expenses never mix.
+- The sort belongs to the open report: Export and Print use it; opening another report shows
+  that report's own order. Check hook: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_SORT=<column
+  number from 0>[-up|-down].
+
+## Picking a bar in a report chart (Reports, every chart)
+
+- Every report chart's bars can be clicked: Spending by Category (a category), Budget vs. Actual (a
+  category's budget/actual pair), Income vs. Expense (one month's income or expenses bar) and Net
+  Worth (one month-end). The pointer turns into a hand and the hover text says what a click does.
+- The picked bar stays in full colour (columns get a navy outline and their month a light blue
+  band; category rows a light blue band and bold text); the others fade. Its Details row reads in
+  blue.
+- Under the chart a "Transactions: <what was picked>" panel lists the transactions behind it,
+  newest first: Date, Payee, Category ("Split" for a split), Account, Amount, with the dates, the
+  count and their total above. It scrolls past 280 points and is scrolled into view on a click.
+  - A category: every transaction in the report's dates with a part in that category or one of
+    its subcategories (a split counts only those parts); transfers and income left out.
+  - Income / Expenses for a month: that whole calendar month's income-category (or
+    expense-category) transactions, as the bar adds them up.
+  - Net Worth for a month: that month's transactions (up to today) apart from transfers between
+    the person's own accounts.
+- Clicking the picked bar again, or Clear, lets it go; changing the dates or opening another
+  report does too. Show in Register opens All Transactions with those dates as Custom Dates and
+  the category (or the Income / Spending tab for a month's income or expenses).
+- Check hooks: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_BUILTIN=<0..7>
+  CHECKEN_REPORT_PICK=<category>|<YYYY-MM>[:<0 income, 1 expenses>].
+
+## Date range pull-downs (register Dates, report Date range, report editor, Home Recent Transactions)
+
+- Every date pull-down offers its own ranges, then **All Dates**, a line, and **Custom Dates…**.
+- All Dates runs from the first recorded transaction to the latest one (hover it to see both
+  dates); with no transactions it is just today. Reports show those dates beside the pull-down.
+- Custom Dates… starts from the range showing, then From and to boxes appear beside the
+  pull-down; each opens a calendar (year, month and day pickers, arrows and a month grid; Save to use
+  it) and shows the date as mm/dd/yyyy. From is kept on or before to: moving one past the other moves both.
+- Custom ranges count both ends. A report's custom range is kept with the report when it is
+  saved in the report editor and printed as "m/d/yy – m/d/yy".
+- The register's other pull-downs get a little narrower while Custom Dates is on, so the whole
+  filter row fits. A custom range is a filter: Clear Filters shows and puts back All Dates.
+- Check hooks: CHECKEN_DATES=all|month|year|custom:YYYY-MM-DD:YYYY-MM-DD (register);
+  POCKET_LEDGER_REPORT=open CHECKEN_REPORT_PERIOD=all|custom:YYYY-MM-DD:YYYY-MM-DD (reports).
+
 ## Home dashboard (Home tab)
 
 - A light grey page of white cards, as Quicken's Dashboard (not configurable yet). Three columns
@@ -383,7 +449,7 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   Each row is as tall as its tallest card (Spending and Recent 420, Budget and the charts 300,
   the rest 330); the shorter cards in a row stretch to match.
 - Recent Transactions: period picker (Last 30 Days, Last 90 Days (default), This Year, Last 12
-  Months, All Dates), a search box matching payee, category, account, memo, check number or
+  Months, All Dates, Custom Dates…), a search box matching payee, category, account, memo, check number or
   amount, and headings Date, Payee, Category, Account, Amount that sort when clicked (again to
   reverse; Date starts newest first, the others A–Z / smallest first; blanks and Uncategorized
   last; ties newest first). The list scrolls through every match, drawing only the lines on

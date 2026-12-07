@@ -459,25 +459,6 @@ pub fn progress(ui: &mut egui::Ui, actual: f64, budget: f64, kind: CatKind) {
     p.text(rect.center(), Align2::CENTER_CENTER, format!("{:.0}%", frac * 100.0), FontId::proportional(11.0), txt_col);
 }
 
-/// Horizontal bars, one per (label, value), scaled to the largest value.
-pub fn hbars(ui: &mut egui::Ui, rows: &[(String, f64)], color: Color32) {
-    let max = rows.iter().map(|r| r.1.abs()).fold(0.0, f64::max).max(1.0);
-    let label_w = 150.0;
-    let value_w = 96.0;
-    for (i, (label, v)) in rows.iter().enumerate() {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
-        let p = ui.painter();
-        p.text(egui::pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), Color32::from_gray(30));
-        let bar_room = (rect.width() - label_w - value_w - 8.0).max(20.0);
-        let w = (v.abs() / max) as f32 * bar_room;
-        let bar = egui::Rect::from_min_size(egui::pos2(rect.left() + label_w, rect.top() + 4.0), egui::vec2(w.max(2.0), 14.0));
-        let c = if color == Color32::TRANSPARENT { slice_color(i) } else { color };
-        p.rect_filled(bar, 3.0, c);
-        p.text(egui::pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, money(*v), FontId::proportional(14.0), Color32::from_gray(30));
-        resp.on_hover_text(format!("{label}: {}", money(*v)));
-    }
-}
-
 /// Chart colours for categories, in order.
 pub fn slice_color(i: usize) -> Color32 {
     const C: [Color32; 12] = [
@@ -499,6 +480,12 @@ pub fn slice_color(i: usize) -> Color32 {
 
 /// A ring chart: one slice per value, starting at twelve o'clock.
 pub fn donut(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: &[f64]) {
+    donut_with(ui, center, outer, inner, values, None, None);
+}
+
+/// A ring chart where one slice can be chosen (drawn 6 px further out, the
+/// others faded) and one under the pointer (drawn 3 px further out).
+pub fn donut_with(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: &[f64], chosen: Option<usize>, hovered: Option<usize>) {
     let total: f64 = values.iter().filter(|v| **v > 0.0).sum();
     let p = ui.painter();
     if total <= 0.0 {
@@ -507,18 +494,23 @@ pub fn donut(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: 
     }
     let mut mesh = egui::Mesh::default();
     let mut a0 = -std::f32::consts::FRAC_PI_2;
+    let mut edges = Vec::new();
     for (i, v) in values.iter().enumerate() {
         if *v <= 0.0 {
             continue;
         }
         let sweep = (*v / total) as f32 * std::f32::consts::TAU;
         let steps = ((sweep / 0.04).ceil() as usize).max(2);
-        let col = slice_color(i);
+        let mut col = slice_color(i);
+        if chosen.is_some_and(|c| c != i) {
+            col = col.gamma_multiply(0.35);
+        }
+        let out = outer + if chosen == Some(i) { 6.0 } else if hovered == Some(i) { 3.0 } else { 0.0 };
         let base = mesh.vertices.len() as u32;
         for k in 0..=steps {
             let a = a0 + sweep * k as f32 / steps as f32;
             let dir = egui::vec2(a.cos(), a.sin());
-            mesh.colored_vertex(center + dir * outer, col);
+            mesh.colored_vertex(center + dir * out, col);
             mesh.colored_vertex(center + dir * inner, col);
         }
         for k in 0..steps as u32 {
@@ -526,18 +518,39 @@ pub fn donut(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: 
             mesh.add_triangle(o, o + 1, o + 2);
             mesh.add_triangle(o + 1, o + 3, o + 2);
         }
-        // A thin white gap between slices.
-        let dir = egui::vec2(a0.cos(), a0.sin());
-        p.line_segment([center + dir * inner, center + dir * outer], Stroke::new(1.0, Color32::WHITE));
+        edges.push(a0);
         a0 += sweep;
     }
     p.add(egui::Shape::mesh(mesh));
-    let mut a = -std::f32::consts::FRAC_PI_2;
-    for v in values.iter().filter(|v| **v > 0.0) {
+    // A thin white gap between slices.
+    for a in edges {
         let dir = egui::vec2(a.cos(), a.sin());
-        p.line_segment([center + dir * (inner - 1.0), center + dir * (outer + 1.0)], Stroke::new(1.5, Color32::WHITE));
-        a += (*v / total) as f32 * std::f32::consts::TAU;
+        p.line_segment([center + dir * (inner - 1.0), center + dir * (outer + 7.0)], Stroke::new(1.5, Color32::WHITE));
     }
+}
+
+/// Which slice of a ring chart (as `donut` draws it) is at `pos`, if any.
+pub fn donut_slice_at(center: egui::Pos2, outer: f32, inner: f32, values: &[f64], pos: egui::Pos2) -> Option<usize> {
+    let d = pos - center;
+    let r = d.length();
+    let total: f64 = values.iter().filter(|v| **v > 0.0).sum();
+    if r < inner || r > outer + 6.0 || total <= 0.0 {
+        return None;
+    }
+    // Angle clockwise from twelve o'clock, 0..TAU.
+    let a = (d.y.atan2(d.x) + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
+    let mut a0 = 0.0;
+    for (i, v) in values.iter().enumerate() {
+        if *v <= 0.0 {
+            continue;
+        }
+        let sweep = (*v / total) as f32 * std::f32::consts::TAU;
+        if a < a0 + sweep {
+            return Some(i);
+        }
+        a0 += sweep;
+    }
+    None
 }
 
 /// Use the Mac system font (regular, semibold and italic) when it is there,
@@ -607,4 +620,35 @@ pub fn setup_style(ctx: &egui::Context) {
         s.visuals.window_fill = Color32::WHITE;
         s.interaction.selectable_labels = false;
     });
+}
+
+/// The label of every date pull-down's custom choice.
+pub const CUSTOM_DATES: &str = "Custom Dates…";
+
+/// "From [date] to [date]", each a button that opens a calendar, for a date
+/// pull-down's Custom Dates choice. The two stay in order (moving one past
+/// the other moves the other too). True when either changed.
+pub fn custom_range(ui: &mut egui::Ui, id: &str, from: &mut chrono::NaiveDate, to: &mut chrono::NaiveDate) -> bool {
+    use chrono::Datelike;
+    let (a, b) = (*from, *to);
+    // The calendar button works in jiff dates.
+    let to_jiff = |d: chrono::NaiveDate| jiff::civil::date(d.year() as i16, d.month() as i8, d.day() as i8);
+    let from_jiff = |d: jiff::civil::Date| chrono::NaiveDate::from_ymd_opt(d.year() as i32, d.month() as u32, d.day() as u32);
+    let (mut jf, mut jt) = (to_jiff(*from), to_jiff(*to));
+    ui.label(RichText::new("From").color(Color32::from_gray(60)));
+    ui.add(egui_extras::DatePickerButton::new(&mut jf).id_salt(&format!("{id}_from")).format("%m/%d/%Y").calendar_week(false))
+        .on_hover_text("First day to include; click for a calendar");
+    ui.label(RichText::new("to").color(Color32::from_gray(60)));
+    ui.add(egui_extras::DatePickerButton::new(&mut jt).id_salt(&format!("{id}_to")).format("%m/%d/%Y").calendar_week(false))
+        .on_hover_text("Last day to include; click for a calendar");
+    *from = from_jiff(jf).unwrap_or(a);
+    *to = from_jiff(jt).unwrap_or(b);
+    if *from > *to {
+        if *from != a {
+            *to = *from;
+        } else {
+            *from = *to;
+        }
+    }
+    (*from, *to) != (a, b)
 }

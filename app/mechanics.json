@@ -1,43 +1,336 @@
-{"version": 1, "values": [
-  {"name": "CSV separator", "group": "import", "value": ",", "source": "BaseImportController.defaultParseCSV x86_64 0x18289e0"},
-  {"name": "header on first line (Quicken importer)", "group": "import", "value": true, "source": "BaseImportController.defaultParseCSV x86_64 0x18289e0 (hasHeader=1)"},
-  {"name": "header names matched ignoring case", "group": "import", "value": true, "source": "function 0x4f3fa0 (x86_64 0x673d98) caseInsensitiveCompare:"},
-  {"name": "quoted fields, doubled quote escapes", "group": "import", "value": true, "source": "CSVParser parseEscaped/parseTwoDoubleQuotes x86_64 0xe82201/0xe823a6"},
-  {"name": "blank lines skipped", "group": "import", "value": true, "source": "CSVParser parseLineSeparator x86_64 0xe82450 (newlineCharacterSet run)"},
-  {"name": "values trimmed and whitespace coalesced", "group": "import", "value": true, "source": "CSVRowProcessor.Result.resultTrimmedAndCoalescedWhitespace x86_64 0x1828c30"},
-  {"name": "transaction CSV columns", "group": "import", "value": "Date, Payee, FI Payee, Amount, Transaction Type, Category, Account, Tags, Notes", "source": "sample-CSV writer x86_64 0x187efc0"},
-  {"name": "FI Payee column imported", "group": "import", "value": false, "source": "__cstring \"The FI Payee column ... is not imported\""},
-  {"name": "date formats in order", "group": "import", "value": "M/d/yy, M/d/yyyy, d-MMM-yy, yyyy-MM-dd, yyyy/MM/dd", "source": "function 0x4f3fa0 (x86_64 0x674159..0x67421a)"},
-  {"name": "date format chosen from first data row", "group": "import", "value": true, "source": "function 0x4f3fa0 string \"Unable to interpret the Date format used: \\\"%@\\\" (Row 1).\""},
-  {"name": "dates read in time zone", "group": "import", "value": "UTC", "source": "function 0x4f3fa0 (x86_64 0x674127)"},
-  {"name": "two-digit year window", "group": "import", "value": "80 years before to 20 after today", "estimated": true},
-  {"name": "grouping separator removed from amounts", "group": "import", "value": ",", "source": "function 0x4f3fa0 NSLocaleGroupingSeparator + safeDecimalNumberWithString:"},
-  {"name": "unreadable date or amount stops the import", "group": "import", "value": true, "source": "function 0x4f3fa0 error strings (Row %ld)"},
-  {"name": "debit negates amount", "group": "import", "value": true, "source": "__cstring 0x17d7000"},
-  {"name": "blank transaction type treated as", "group": "import", "value": "credit", "source": "__cstring 0x17d7000"},
-  {"name": "export footer lines skipped", "group": "import", "value": "Total Inflows / Total Outflows / Net Total", "source": "CSVExporter_OLD writeFooter arm64 0x88d1d4"},
-  {"name": "opening balance payee", "group": "import", "value": "Live Opening Balance (category Adjustment)", "source": "sample export"},
-  {"name": "transfer categories", "group": "import", "value": "Transfer, Transfer:*, Credit Card Payment, [Account]", "source": "sample export"},
-  {"name": "transfer pairing window", "group": "import", "value": 3, "unit": "days", "estimated": true},
-  {"name": "imported lines cleared without status column", "group": "import", "value": true, "estimated": true},
-  {"name": "scheduled lines skipped", "group": "import", "value": true, "estimated": true},
-  {"name": "sample data when no ledger file", "group": "data", "value": true, "source": "person's request 2026-11-23 (Checken design, not Quicken)"},
-  {"name": "purge requires 'can't be undone' confirmation", "group": "data", "value": true, "source": "person's request 2026-11-23 (Checken design, not Quicken)"},
-  {"name": "purge restart choices", "group": "data", "value": "Empty, With sample data", "source": "person's request 2026-11-23 (Checken design, not Quicken)"},
-  {"name": "bank sync price", "group": "billing", "value": 2.00, "unit": "USD per month", "source": "person's request 2026-11-23 (Checken design, not Quicken); node/billing.js BANK_SYNC_PRICE_CENTS"},
-  {"name": "subscription statuses that may sync", "group": "billing", "value": "active, trialing, past_due", "source": "node/billing.js GOOD"},
-  {"name": "payment confirmation poll interval", "group": "billing", "value": 3, "unit": "seconds", "source": "src/app/plaid_ui.rs plaid_start_checkout"},
-  {"name": "payment wait limit", "group": "billing", "value": 30, "unit": "minutes", "source": "src/app/plaid_ui.rs plaid_start_checkout"},
-  {"name": "server re-reads subscription from Stripe at most every", "group": "billing", "value": 60, "unit": "seconds", "source": "node/billing.js refresh"},
-  {"name": "webhook signature tolerance", "group": "billing", "value": 300, "unit": "seconds", "source": "node/billing.js verifySignature"},
-  {"name": "register filter bar order", "group": "register", "value": "Date, Accounts, Category, Status, Clear Filters", "source": "person's request (Category between All Accounts and Any Status on Transactions, Spending and Income); src/app/register.rs register"},
-  {"name": "Clear Filters shown only while a filter is on", "group": "register", "value": true, "source": "attachments/picture-49.png (no filter, no button) and picture-50.png (All Banking Accounts, button shown); src/app/register.rs filters_on"},
-  {"name": "register opening date filter", "group": "register", "value": "All Dates", "source": "attachments/picture-49.png"},
-  {"name": "Back to Home returns line scrolled to this share of the list height from the top", "group": "home", "value": 0.33, "source": "person's request (return to Home with the transaction still highlighted); src/app/home.rs recent_card"},
-  {"name": "Spending by Category drill-down dates", "group": "home", "value": "This Month", "source": "person's request (drill down to All Transactions); matches the card's own period; src/app/home.rs drill_down"},
-  {"name": "Top Spending Payees drill-down dates", "group": "home", "value": "This Quarter (calendar quarter to date)", "source": "person's request; matches the card's Quarter to Date; src/app/register.rs DateFilter::ThisQuarter"},
-  {"name": "default data folder (macOS)", "group": "data", "value": "~/Library/Application Support/Checken", "source": "src/model.rs base_dir"},
-  {"name": "moved data goes in a folder named", "group": "data", "value": "Checken (inside the folder picked, unless it is already named Checken)", "source": "src/model.rs data_folder_for"},
-  {"name": "default backup folder", "group": "data", "value": "~/Documents", "source": "src/app/filemenu.rs backup_dir"},
-  {"name": "category filter takes in subcategories", "group": "register", "value": true, "source": "src/app/register.rs visible_rows (cat_within)"}
-]}
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "CSV separator",
+      "group": "import",
+      "value": ",",
+      "source": "BaseImportController.defaultParseCSV x86_64 0x18289e0"
+    },
+    {
+      "name": "header on first line (Quicken importer)",
+      "group": "import",
+      "value": true,
+      "source": "BaseImportController.defaultParseCSV x86_64 0x18289e0 (hasHeader=1)"
+    },
+    {
+      "name": "header names matched ignoring case",
+      "group": "import",
+      "value": true,
+      "source": "function 0x4f3fa0 (x86_64 0x673d98) caseInsensitiveCompare:"
+    },
+    {
+      "name": "quoted fields, doubled quote escapes",
+      "group": "import",
+      "value": true,
+      "source": "CSVParser parseEscaped/parseTwoDoubleQuotes x86_64 0xe82201/0xe823a6"
+    },
+    {
+      "name": "blank lines skipped",
+      "group": "import",
+      "value": true,
+      "source": "CSVParser parseLineSeparator x86_64 0xe82450 (newlineCharacterSet run)"
+    },
+    {
+      "name": "values trimmed and whitespace coalesced",
+      "group": "import",
+      "value": true,
+      "source": "CSVRowProcessor.Result.resultTrimmedAndCoalescedWhitespace x86_64 0x1828c30"
+    },
+    {
+      "name": "transaction CSV columns",
+      "group": "import",
+      "value": "Date, Payee, FI Payee, Amount, Transaction Type, Category, Account, Tags, Notes",
+      "source": "sample-CSV writer x86_64 0x187efc0"
+    },
+    {
+      "name": "FI Payee column imported",
+      "group": "import",
+      "value": false,
+      "source": "__cstring \"The FI Payee column ... is not imported\""
+    },
+    {
+      "name": "date formats in order",
+      "group": "import",
+      "value": "M/d/yy, M/d/yyyy, d-MMM-yy, yyyy-MM-dd, yyyy/MM/dd",
+      "source": "function 0x4f3fa0 (x86_64 0x674159..0x67421a)"
+    },
+    {
+      "name": "date format chosen from first data row",
+      "group": "import",
+      "value": true,
+      "source": "function 0x4f3fa0 string \"Unable to interpret the Date format used: \\\"%@\\\" (Row 1).\""
+    },
+    {
+      "name": "dates read in time zone",
+      "group": "import",
+      "value": "UTC",
+      "source": "function 0x4f3fa0 (x86_64 0x674127)"
+    },
+    {
+      "name": "two-digit year window",
+      "group": "import",
+      "value": "80 years before to 20 after today",
+      "estimated": true
+    },
+    {
+      "name": "grouping separator removed from amounts",
+      "group": "import",
+      "value": ",",
+      "source": "function 0x4f3fa0 NSLocaleGroupingSeparator + safeDecimalNumberWithString:"
+    },
+    {
+      "name": "unreadable date or amount stops the import",
+      "group": "import",
+      "value": true,
+      "source": "function 0x4f3fa0 error strings (Row %ld)"
+    },
+    {
+      "name": "debit negates amount",
+      "group": "import",
+      "value": true,
+      "source": "__cstring 0x17d7000"
+    },
+    {
+      "name": "blank transaction type treated as",
+      "group": "import",
+      "value": "credit",
+      "source": "__cstring 0x17d7000"
+    },
+    {
+      "name": "export footer lines skipped",
+      "group": "import",
+      "value": "Total Inflows / Total Outflows / Net Total",
+      "source": "CSVExporter_OLD writeFooter arm64 0x88d1d4"
+    },
+    {
+      "name": "opening balance payee",
+      "group": "import",
+      "value": "Live Opening Balance (category Adjustment)",
+      "source": "sample export"
+    },
+    {
+      "name": "transfer categories",
+      "group": "import",
+      "value": "Transfer, Transfer:*, Credit Card Payment, [Account]",
+      "source": "sample export"
+    },
+    {
+      "name": "transfer pairing window",
+      "group": "import",
+      "value": 3,
+      "unit": "days",
+      "estimated": true
+    },
+    {
+      "name": "imported lines cleared without status column",
+      "group": "import",
+      "value": true,
+      "estimated": true
+    },
+    {
+      "name": "scheduled lines skipped",
+      "group": "import",
+      "value": true,
+      "estimated": true
+    },
+    {
+      "name": "sample data when no ledger file",
+      "group": "data",
+      "value": true,
+      "source": "person's request 2026-11-23 (Checken design, not Quicken)"
+    },
+    {
+      "name": "purge requires 'can't be undone' confirmation",
+      "group": "data",
+      "value": true,
+      "source": "person's request 2026-11-23 (Checken design, not Quicken)"
+    },
+    {
+      "name": "purge restart choices",
+      "group": "data",
+      "value": "Empty, With sample data",
+      "source": "person's request 2026-11-23 (Checken design, not Quicken)"
+    },
+    {
+      "name": "bank sync price",
+      "group": "billing",
+      "value": 2.0,
+      "unit": "USD per month",
+      "source": "person's request 2026-11-23 (Checken design, not Quicken); node/billing.js BANK_SYNC_PRICE_CENTS"
+    },
+    {
+      "name": "subscription statuses that may sync",
+      "group": "billing",
+      "value": "active, trialing, past_due",
+      "source": "node/billing.js GOOD"
+    },
+    {
+      "name": "payment confirmation poll interval",
+      "group": "billing",
+      "value": 3,
+      "unit": "seconds",
+      "source": "src/app/plaid_ui.rs plaid_start_checkout"
+    },
+    {
+      "name": "payment wait limit",
+      "group": "billing",
+      "value": 30,
+      "unit": "minutes",
+      "source": "src/app/plaid_ui.rs plaid_start_checkout"
+    },
+    {
+      "name": "server re-reads subscription from Stripe at most every",
+      "group": "billing",
+      "value": 60,
+      "unit": "seconds",
+      "source": "node/billing.js refresh"
+    },
+    {
+      "name": "webhook signature tolerance",
+      "group": "billing",
+      "value": 300,
+      "unit": "seconds",
+      "source": "node/billing.js verifySignature"
+    },
+    {
+      "name": "register filter bar order",
+      "group": "register",
+      "value": "Date, Accounts, Category, Status, Clear Filters",
+      "source": "person's request (Category between All Accounts and Any Status on Transactions, Spending and Income); src/app/register.rs register"
+    },
+    {
+      "name": "Clear Filters shown only while a filter is on",
+      "group": "register",
+      "value": true,
+      "source": "attachments/picture-49.png (no filter, no button) and picture-50.png (All Banking Accounts, button shown); src/app/register.rs filters_on"
+    },
+    {
+      "name": "register opening date filter",
+      "group": "register",
+      "value": "All Dates",
+      "source": "attachments/picture-49.png"
+    },
+    {
+      "name": "Back to Home returns line scrolled to this share of the list height from the top",
+      "group": "home",
+      "value": 0.33,
+      "source": "person's request (return to Home with the transaction still highlighted); src/app/home.rs recent_card"
+    },
+    {
+      "name": "Spending by Category drill-down dates",
+      "group": "home",
+      "value": "This Month",
+      "source": "person's request (drill down to All Transactions); matches the card's own period; src/app/home.rs drill_down"
+    },
+    {
+      "name": "Top Spending Payees drill-down dates",
+      "group": "home",
+      "value": "This Quarter (calendar quarter to date)",
+      "source": "person's request; matches the card's Quarter to Date; src/app/register.rs DateFilter::ThisQuarter"
+    },
+    {
+      "name": "default data folder (macOS)",
+      "group": "data",
+      "value": "~/Library/Application Support/Checken",
+      "source": "src/model.rs base_dir"
+    },
+    {
+      "name": "moved data goes in a folder named",
+      "group": "data",
+      "value": "Checken (inside the folder picked, unless it is already named Checken)",
+      "source": "src/model.rs data_folder_for"
+    },
+    {
+      "name": "default backup folder",
+      "group": "data",
+      "value": "~/Documents",
+      "source": "src/app/filemenu.rs backup_dir"
+    },
+    {
+      "name": "chosen ring slice offset",
+      "group": "register",
+      "value": 6,
+      "unit": "px",
+      "source": "person's request (select a wedge to show its transactions); src/app/widgets.rs donut_with"
+    },
+    {
+      "name": "other ring slices faded to",
+      "group": "register",
+      "value": 0.35,
+      "source": "src/app/widgets.rs donut_with (gamma_multiply)"
+    },
+    {
+      "name": "category table opening sort",
+      "group": "register",
+      "value": "Value, largest first",
+      "source": "src/app/register.rs CatCol::from_env"
+    },
+    {
+      "name": "report Details heading clicks cycle",
+      "group": "reports",
+      "value": "first direction, reversed, report's own order",
+      "source": "person's request (sortable Details tables); src/app/reports.rs report_view"
+    },
+    {
+      "name": "report Details first sort direction for amounts",
+      "group": "reports",
+      "value": "largest first",
+      "source": "src/app/reports.rs Table::starts_descending"
+    },
+    {
+      "name": "category filter takes in subcategories",
+      "group": "register",
+      "value": true,
+      "source": "src/app/register.rs visible_rows (cat_within)"
+    },
+    {
+      "name": "All Dates range",
+      "group": "dates",
+      "value": "first recorded transaction to the latest (today when none)",
+      "source": "src/model.rs Ledger::date_span"
+    },
+    {
+      "name": "custom date range entry",
+      "group": "dates",
+      "value": "Custom Dates\u2026 then From/to calendar pickers shown as mm/dd/yyyy, From kept on or before to",
+      "source": "src/app/widgets.rs custom_range"
+    },
+    {
+      "name": "custom date range ends included",
+      "group": "dates",
+      "value": true,
+      "source": "src/app/register.rs DateFilter::keeps; src/app/reports.rs Period::range"
+    },
+    {
+      "name": "pull-downs offering Custom Dates",
+      "group": "dates",
+      "value": "register Dates, report Date range, report editor Date range, Home Recent Transactions",
+      "source": "src/app/register.rs, src/app/reports.rs period_picker, src/app/library.rs, src/app/home.rs"
+    },
+    {
+      "name": "report chart bars pick their transactions",
+      "group": "reports",
+      "value": true,
+      "source": "src/app/reports.rs report_chart, picked_transactions"
+    },
+    {
+      "name": "faded opacity of unpicked bars",
+      "group": "reports",
+      "value": 0.3,
+      "source": "src/app/reports.rs bar_tint"
+    },
+    {
+      "name": "income/expense month pick covers",
+      "group": "reports",
+      "value": "the whole calendar month",
+      "source": "src/app/reports.rs picked_lines (matches month_totals)"
+    },
+    {
+      "name": "picked transactions list height before scrolling (points)",
+      "group": "reports",
+      "value": 280,
+      "source": "src/app/reports.rs picked_transactions"
+    }
+  ]
+}

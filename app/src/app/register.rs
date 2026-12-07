@@ -21,6 +21,8 @@ pub enum DateFilter {
     Last30,
     Last90,
     ThisYear,
+    /// Dates the person picked (both included).
+    Custom(NaiveDate, NaiveDate),
 }
 
 impl DateFilter {
@@ -42,6 +44,23 @@ impl DateFilter {
             DateFilter::Last30 => "Last 30 Days",
             DateFilter::Last90 => "Last 90 Days",
             DateFilter::ThisYear => "This Year",
+            DateFilter::Custom(..) => "Custom Dates",
+        }
+    }
+    /// First and last day it keeps; All Dates is `span` (the first
+    /// transaction to the latest).
+    pub fn range(self, span: (NaiveDate, NaiveDate)) -> (NaiveDate, NaiveDate) {
+        let t = today();
+        let m = first_of_month(t);
+        match self {
+            DateFilter::All => span,
+            DateFilter::ThisMonth => (m, last_of_month(t)),
+            DateFilter::LastMonth => (m - chrono::Months::new(1), m - chrono::Days::new(1)),
+            DateFilter::ThisQuarter => (m - chrono::Months::new(m.month0() % 3), last_of_month(t)),
+            DateFilter::Last30 => (t - chrono::Days::new(30), t),
+            DateFilter::Last90 => (t - chrono::Days::new(90), t),
+            DateFilter::ThisYear => (NaiveDate::from_ymd_opt(t.year(), 1, 1).unwrap_or(m), NaiveDate::from_ymd_opt(t.year(), 12, 31).unwrap_or(t)),
+            DateFilter::Custom(a, b) => (a, b),
         }
     }
     pub fn keeps(self, d: NaiveDate) -> bool {
@@ -56,7 +75,21 @@ impl DateFilter {
             DateFilter::Last30 => d >= t - chrono::Days::new(30),
             DateFilter::Last90 => d >= t - chrono::Days::new(90),
             DateFilter::ThisYear => d.year() == t.year(),
+            DateFilter::Custom(a, b) => d >= a && d <= b,
         }
+    }
+
+    /// CHECKEN_DATES=all|month|year|custom:<YYYY-MM-DD>:<YYYY-MM-DD> for checks.
+    pub fn from_env() -> Option<DateFilter> {
+        let v = std::env::var("CHECKEN_DATES").ok()?;
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        Some(match v.split(':').collect::<Vec<_>>().as_slice() {
+            ["all"] => DateFilter::All,
+            ["month"] => DateFilter::ThisMonth,
+            ["year"] => DateFilter::ThisYear,
+            ["custom", a, b] => DateFilter::Custom(d(a)?, d(b)?),
+            _ => return None,
+        })
     }
 }
 
@@ -146,6 +179,48 @@ struct Slice {
     name: String,
     count: usize,
     value: f64,
+}
+
+/// A column of the Spending / Income category table; click its heading to
+/// sort by it, again to reverse.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CatCol {
+    Category,
+    Count,
+    Value,
+    Percent,
+}
+
+impl CatCol {
+    const ORDER: [CatCol; 4] = [CatCol::Category, CatCol::Count, CatCol::Value, CatCol::Percent];
+
+    fn label(self) -> &'static str {
+        match self {
+            CatCol::Category => "CATEGORY",
+            CatCol::Count => "TRANSACTIONS",
+            CatCol::Value => "VALUE",
+            CatCol::Percent => "PERCENT",
+        }
+    }
+
+    /// Names start A–Z; the figures start largest first.
+    fn starts_descending(self) -> bool {
+        self != CatCol::Category
+    }
+
+    /// Largest value first, as the table opens; CHECKEN_CAT_SORT for checks.
+    pub fn from_env() -> (CatCol, bool) {
+        let Ok(v) = std::env::var("CHECKEN_CAT_SORT") else { return (CatCol::Value, true) };
+        let v = v.to_lowercase();
+        let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+        let col = match name {
+            "category" => CatCol::Category,
+            "count" | "transactions" => CatCol::Count,
+            "percent" => CatCol::Percent,
+            _ => CatCol::Value,
+        };
+        (col, dir.map_or(col.starts_descending(), |d| d == "down"))
+    }
 }
 
 impl App {
@@ -344,11 +419,32 @@ impl App {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("date_filter").width(170.0).selected_text(self.date_filter.label()).show_ui(ui, |ui| {
+                let span = self.ledger.date_span();
+                let custom = matches!(self.date_filter, DateFilter::Custom(..));
+                egui::ComboBox::from_id_salt("date_filter").width(if custom { 130.0 } else { 170.0 }).selected_text(self.date_filter.label()).show_ui(ui, |ui| {
                     for f in DateFilter::ALL {
-                        ui.selectable_value(&mut self.date_filter, f, f.label());
+                        let r = ui.selectable_label(self.date_filter == f, f.label());
+                        let r = if f == DateFilter::All {
+                            r.on_hover_text(format!("From the first transaction ({}) to the latest ({})", fmt_date(span.0), fmt_date(span.1)))
+                        } else {
+                            r
+                        };
+                        if r.clicked() {
+                            self.date_filter = f;
+                        }
+                    }
+                    ui.separator();
+                    // Starts from the dates showing, then From/To calendars appear beside it.
+                    if ui.selectable_label(custom, CUSTOM_DATES).clicked() && !custom {
+                        let (a, b) = self.date_filter.range(span);
+                        self.date_filter = DateFilter::Custom(a, b);
                     }
                 });
+                if let DateFilter::Custom(mut a, mut b) = self.date_filter
+                    && custom_range(ui, "reg_dates", &mut a, &mut b)
+                {
+                    self.date_filter = DateFilter::Custom(a, b);
+                }
                 let acct_label = match (self.acct_filter, self.scope) {
                     (Some(id), _) => self.ledger.account_name(id),
                     (None, Some(s)) => format!("All {} Accounts", s.title()),
@@ -356,7 +452,7 @@ impl App {
                 };
                 let mut pick: Option<Option<u32>> = None;
                 let mut pick_scope: Option<Scope> = None;
-                egui::ComboBox::from_id_salt("acct_filter").width(200.0).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("acct_filter").width(if custom { 150.0 } else { 200.0 }).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
                     if ui.selectable_label(self.acct_filter.is_none() && self.scope.is_none(), "All Accounts").clicked() {
                         pick = Some(None);
                     }
@@ -396,7 +492,7 @@ impl App {
                 // Category, between Accounts and Status, as in Quicken.
                 let cat_label = self.cat_filter.clone().unwrap_or_else(|| "All Categories".into());
                 let mut cat_pick: Option<Option<String>> = None;
-                egui::ComboBox::from_id_salt("cat_filter").width(180.0).height(500.0).selected_text(cat_label).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("cat_filter").width(if custom { 140.0 } else { 180.0 }).height(500.0).selected_text(cat_label).show_ui(ui, |ui| {
                     if ui.selectable_label(self.cat_filter.is_none(), "All Categories").clicked() {
                         cat_pick = Some(None);
                     }
@@ -412,7 +508,7 @@ impl App {
                 if let Some(p) = cat_pick {
                     self.cat_filter = p;
                 }
-                egui::ComboBox::from_id_salt("status_filter").width(130.0).selected_text(self.status_filter.label()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("status_filter").width(if custom { 110.0 } else { 130.0 }).selected_text(self.status_filter.label()).show_ui(ui, |ui| {
                     for f in StatusFilter::ALL {
                         ui.selectable_value(&mut self.status_filter, f, f.label());
                     }
@@ -477,19 +573,50 @@ impl App {
                 }
             }
         }
+        // The ring keeps largest-first order (and so each category's colour)
+        // whatever order the table is sorted in.
         slices.sort_by(|a, b| b.value.total_cmp(&a.value));
         let charted: f64 = slices.iter().filter(|s| s.value > 0.0).map(|s| s.value).sum();
+        let (sort_col, desc) = self.cat_sort;
+        let mut order: Vec<usize> = (0..slices.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (&slices[a], &slices[b]);
+            let o = match sort_col {
+                CatCol::Category => x.name.to_lowercase().cmp(&y.name.to_lowercase()),
+                CatCol::Count => x.count.cmp(&y.count),
+                // Percent is the value's share, so it sorts the same way.
+                CatCol::Value | CatCol::Percent => x.value.total_cmp(&y.value),
+            };
+            // Ties keep the ring's order.
+            (if desc { o.reverse() } else { o }).then(a.cmp(&b))
+        });
+        let chosen = slices.iter().position(|s| self.cat_filter.as_deref() == Some(s.name.as_str()));
         let mut pick: Option<Option<String>> = None;
+        let mut sort_click: Option<CatCol> = None;
+        let mut row_hover: Option<usize> = None;
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.set_height(300.0);
-            // The ring and its total.
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(330.0, 300.0), Sense::hover());
+            // The ring and its total; a slice opens its transactions like a table row.
+            let (rect, ring) = ui.allocate_exact_size(egui::vec2(330.0, 300.0), Sense::click());
             let title = if spending { "Spending" } else { "Income" };
             ui.painter().text(rect.left_top() + egui::vec2(16.0, 4.0), egui::Align2::LEFT_TOP, title, FontId::proportional(15.0), MUTED);
             let center = egui::pos2(rect.center().x, rect.top() + 140.0);
             let values: Vec<f64> = slices.iter().map(|s| s.value).collect();
-            donut(ui, center, 112.0, 56.0, &values);
+            let (outer, inner) = (112.0, 56.0);
+            let wedge = ring.hover_pos().and_then(|p| donut_slice_at(center, outer, inner, &values, p));
+            if let Some(i) = wedge {
+                let s = &slices[i];
+                let pct = if charted > 0.0 { s.value / charted * 100.0 } else { 0.0 };
+                let verb = if chosen == Some(i) { "Click to show every category" } else { "Click to show only these transactions" };
+                let ring = ring.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+                ring.on_hover_text(format!("{}  ·  {}  ·  {:.2}%\n{} transaction{}\n{verb}", s.name, money(s.value), pct, s.count, if s.count == 1 { "" } else { "s" }));
+            }
+            if ring.clicked()
+                && let Some(i) = wedge
+            {
+                pick = Some(if chosen == Some(i) { None } else { Some(slices[i].name.clone()) });
+            }
             ui.painter().text(egui::pos2(center.x, rect.top() + 262.0), egui::Align2::CENTER_CENTER, money(charted), semibold_font(24.0), NAVY);
             if slices.iter().any(|s| s.value < 0.0) {
                 ui.painter().text(egui::pos2(center.x, rect.top() + 288.0), egui::Align2::CENTER_CENTER, "Negative values not charted", FontId::proportional(14.0), MUTED);
@@ -501,26 +628,49 @@ impl App {
                 let cols = |r: egui::Rect| (r.left() + 34.0, r.left() + width * 0.62, r.left() + width * 0.82, r.right() - 6.0);
                 let (hr, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
                 let (cn, cc, cv, cp) = cols(hr);
-                let hf = FontId::proportional(11.5);
-                let hc = Color32::from_gray(90);
-                let p = ui.painter();
-                p.text(egui::pos2(cn, hr.center().y), egui::Align2::LEFT_CENTER, "CATEGORY", hf.clone(), hc);
-                p.text(egui::pos2(cc, hr.center().y), egui::Align2::RIGHT_CENTER, "TRANSACTIONS", hf.clone(), hc);
-                p.text(egui::pos2(cv, hr.center().y), egui::Align2::RIGHT_CENTER, "VALUE", hf.clone(), hc);
-                p.text(egui::pos2(cp, hr.center().y), egui::Align2::RIGHT_CENTER, "PERCENT", hf, hc);
-                p.hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, LINE));
+                // Each heading sorts; the sorted one is blue with a chevron.
+                let spans = [(cn - 34.0, cc - width * 0.28), (cc - width * 0.24, cc), (cc + 4.0, cv), (cv + 4.0, cp + 6.0)];
+                for (k, c) in CatCol::ORDER.into_iter().enumerate() {
+                    let (x0, x1) = spans[k];
+                    let r = egui::Rect::from_min_max(egui::pos2(x0, hr.top()), egui::pos2(x1, hr.bottom()));
+                    let resp = ui.interact(r, ui.scope_id().with(("cat_sort", k)), Sense::click());
+                    let sorted = c == sort_col;
+                    let hc = if sorted { ACCENT } else if resp.hovered() { Color32::from_gray(30) } else { Color32::from_gray(90) };
+                    let hf = if sorted { semibold_font(11.5) } else { FontId::proportional(11.5) };
+                    let p = ui.painter();
+                    let (x, align) = match c {
+                        CatCol::Category => (cn, egui::Align2::LEFT_CENTER),
+                        CatCol::Count => (cc - if sorted { 14.0 } else { 0.0 }, egui::Align2::RIGHT_CENTER),
+                        CatCol::Value => (cv - if sorted { 14.0 } else { 0.0 }, egui::Align2::RIGHT_CENTER),
+                        CatCol::Percent => (cp - if sorted { 14.0 } else { 0.0 }, egui::Align2::RIGHT_CENTER),
+                    };
+                    let g = p.text(egui::pos2(x, hr.center().y), align, c.label(), hf, hc);
+                    if sorted {
+                        let cx = if c == CatCol::Category { g.right() + 9.0 } else { x + 8.0 };
+                        super::home::chevron(p, egui::pos2(cx, hr.center().y), desc, ACCENT);
+                    }
+                    let tip = format!("Sort by {}", c.label().to_lowercase());
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                        sort_click = Some(c);
+                    }
+                }
+                ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, LINE));
                 egui::ScrollArea::vertical().id_salt("cat_table").max_height(268.0).show(ui, |ui| {
                     if slices.is_empty() {
                         ui.label(RichText::new("Nothing in this view yet.").color(MUTED));
                     }
-                    for (i, s) in slices.iter().enumerate() {
+                    for &i in &order {
+                        let s = &slices[i];
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::click());
                         let (cn, cc, cv, cp) = cols(r);
                         let p = ui.painter();
-                        let selected = self.cat_filter.as_deref() == Some(s.name.as_str());
+                        let selected = chosen == Some(i);
+                        if resp.hovered() {
+                            row_hover = Some(i);
+                        }
                         if selected {
                             p.rect_filled(r, 3.0, Color32::from_rgb(0xd3, 0xe3, 0xfa));
-                        } else if resp.hovered() {
+                        } else if resp.hovered() || wedge == Some(i) {
                             p.rect_filled(r, 3.0, Color32::from_gray(245));
                         }
                         let col = slice_color(i);
@@ -547,9 +697,14 @@ impl App {
                     }
                 });
             });
+            // Drawn last, so a table row under the pointer can lift its slice too.
+            donut_with(ui, center, outer, inner, &values, chosen, wedge.or(row_hover));
         });
         if let Some(p) = pick {
             self.cat_filter = p;
+        }
+        if let Some(c) = sort_click {
+            self.cat_sort = if c == sort_col { (c, !desc) } else { (c, c.starts_descending()) };
         }
     }
 

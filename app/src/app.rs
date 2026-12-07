@@ -62,6 +62,8 @@ struct App {
     status_filter: register::StatusFilter,
     /// The register column the lines are sorted by, and whether descending.
     reg_sort: (register::SortCol, bool),
+    /// How the Spending / Income category table is sorted (largest value first).
+    cat_sort: (register::CatCol, bool),
     /// The Home dashboard's Recent Transactions search, sort and period.
     home: home::HomeState,
     cat_filter: Option<String>,
@@ -93,6 +95,11 @@ struct App {
     report_folder: library::Folder,
     report_sel: Option<library::ReportKey>,
     report_open: Option<library::ReportKey>,
+    /// The open report's Details sorted by a column (report, column, descending).
+    report_sort: Option<(library::ReportKey, usize, bool)>,
+    /// The chart bar picked in an open report (for those dates), whose
+    /// transactions are listed under the chart.
+    report_pick: Option<(library::ReportKey, Period, reports::ChartPick)>,
     report_search: String,
     report_editor: Option<library::ReportEditor>,
     report_confirm_delete: bool,
@@ -186,10 +193,12 @@ impl App {
             scope: None,
             reg_tab: if env == "spending" { register::RegTab::Spending } else { register::RegTab::Transactions },
             // All Dates, as Quicken opens a register, so no filter is on.
-            date_filter: register::DateFilter::All,
+            date_filter: register::DateFilter::from_env().unwrap_or(register::DateFilter::All),
             status_filter: register::StatusFilter::Any,
             // Newest first, as Quicken opens a register. CHECKEN_SORT=<column>[-up|-down] for checks.
             reg_sort: register::SortCol::from_env(),
+            // CHECKEN_CAT_SORT=<category|count|value|percent>[-up|-down] for checks.
+            cat_sort: register::CatCol::from_env(),
             home: Default::default(),
             // CHECKEN_CAT_FILTER=<category> opens with that category chosen, for checks.
             cat_filter: std::env::var("CHECKEN_CAT_FILTER").ok().filter(|c| !c.is_empty()),
@@ -214,6 +223,9 @@ impl App {
             report_folder,
             report_sel: None,
             report_open: None,
+            // CHECKEN_REPORT_SORT=<column number>[-up|-down] sorts the open report (for checks).
+            report_sort: None,
+            report_pick: None,
             report_search: String::new(),
             report_editor: None,
             report_confirm_delete: false,
@@ -1200,8 +1212,41 @@ pub fn run() -> eframe::Result {
             // POCKET_LEDGER_REPORT=open|new|standard shows a report screen state (for screenshots).
             match std::env::var("POCKET_LEDGER_REPORT").as_deref() {
                 Ok("open") => {
-                    let key = app.ledger.reports.first().map(|r| library::ReportKey::Saved(r.id)).unwrap_or(library::ReportKey::Builtin(2));
+                    // CHECKEN_REPORT_BUILTIN=<0..7> opens a standard report instead.
+                    let builtin = std::env::var("CHECKEN_REPORT_BUILTIN").ok().and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 8);
+                    let key = match builtin {
+                        Some(i) => library::ReportKey::Builtin(i),
+                        None => app.ledger.reports.first().map(|r| library::ReportKey::Saved(r.id)).unwrap_or(library::ReportKey::Builtin(2)),
+                    };
                     app.open_report(key);
+                    // CHECKEN_REPORT_PERIOD=all|custom:<YYYY-MM-DD>:<YYYY-MM-DD> (for checks).
+                    if let Ok(v) = std::env::var("CHECKEN_REPORT_PERIOD") {
+                        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+                        match v.split(':').collect::<Vec<_>>().as_slice() {
+                            ["all"] => app.period = Period::All,
+                            ["custom", a, b] => {
+                                if let (Some(from), Some(to)) = (d(a), d(b)) {
+                                    app.period = Period::Custom { from, to };
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    // CHECKEN_REPORT_PICK=<category> | <YYYY-MM>[:<series>] picks a chart bar.
+                    if let Ok(v) = std::env::var("CHECKEN_REPORT_PICK") {
+                        let (m, series) = v.split_once(':').map_or((v.as_str(), 0), |(a, b)| (a, b.parse().unwrap_or(0)));
+                        let pick = match NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d") {
+                            Ok(month) => reports::ChartPick::Month { month, series },
+                            Err(_) => reports::ChartPick::Category(v.clone()),
+                        };
+                        app.report_pick = Some((key, app.period, pick));
+                    }
+                    if let Ok(v) = std::env::var("CHECKEN_REPORT_SORT") {
+                        let (col, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+                        if let Ok(col) = col.parse::<usize>() {
+                            app.report_sort = Some((key, col, dir != Some("up")));
+                        }
+                    }
                 }
                 Ok("new") => app.new_report(),
                 Ok("standard") => app.report_folder = library::Folder::All,

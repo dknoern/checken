@@ -59,6 +59,8 @@ pub enum RecentPeriod {
     ThisYear,
     Last12Months,
     All,
+    /// Dates the person picked (both included).
+    Custom(NaiveDate, NaiveDate),
 }
 
 impl RecentPeriod {
@@ -71,6 +73,7 @@ impl RecentPeriod {
             RecentPeriod::ThisYear => "This Year",
             RecentPeriod::Last12Months => "Last 12 Months",
             RecentPeriod::All => "All Dates",
+            RecentPeriod::Custom(..) => "Custom Dates",
         }
     }
     fn start(self, t: NaiveDate) -> Option<NaiveDate> {
@@ -80,6 +83,14 @@ impl RecentPeriod {
             RecentPeriod::ThisYear => NaiveDate::from_ymd_opt(t.year(), 1, 1),
             RecentPeriod::Last12Months => Some(t - chrono::Months::new(12)),
             RecentPeriod::All => None,
+            RecentPeriod::Custom(a, _) => Some(a),
+        }
+    }
+    /// The last day shown: today, or the custom range's end.
+    fn end(self, t: NaiveDate) -> NaiveDate {
+        match self {
+            RecentPeriod::Custom(_, b) => b,
+            _ => t,
         }
     }
 }
@@ -546,7 +557,8 @@ impl App {
         let needle = self.home.search.trim().to_lowercase();
         let mut rows: Vec<(usize, String, String)> = Vec::new();
         for (i, x) in self.ledger.transactions.iter().enumerate() {
-            if from.is_some_and(|f| x.date < f) || x.date > t + chrono::Days::new(366) {
+            let until = if matches!(self.home.period, RecentPeriod::Custom(..)) { self.home.period.end(t) } else { t + chrono::Days::new(366) };
+            if from.is_some_and(|f| x.date < f) || x.date > until {
                 continue;
             }
             let cat = self.category_text(x, x.account);
@@ -598,14 +610,35 @@ impl App {
         head.spacing_mut().interact_size.y = 22.0;
         let sep = head.cursor().left();
         head.painter().vline(sep - 5.0, shell.top() + 4.0..=shell.bottom() - 4.0, Stroke::new(1.0, Color32::from_gray(215)));
+        let custom = matches!(self.home.period, RecentPeriod::Custom(..));
+        let span = self.ledger.date_span();
         egui::ComboBox::from_id_salt("recent_period").selected_text(RichText::new(self.home.period.label()).size(13.0)).width(130.0).show_ui(
             &mut head,
             |ui| {
                 for p in RecentPeriod::ALL {
-                    ui.selectable_value(&mut self.home.period, p, p.label());
+                    let r = ui.selectable_label(self.home.period == p, p.label());
+                    let r = if p == RecentPeriod::All {
+                        r.on_hover_text(format!("From the first transaction ({}) to the latest ({})", fmt_date(span.0), fmt_date(span.1)))
+                    } else {
+                        r
+                    };
+                    if r.clicked() {
+                        self.home.period = p;
+                    }
+                }
+                ui.separator();
+                // Starts from the dates showing; From/To calendars appear beside it.
+                if ui.selectable_label(custom, CUSTOM_DATES).clicked() && !custom {
+                    let from = self.home.period.start(t).unwrap_or(span.0);
+                    self.home.period = RecentPeriod::Custom(from, t.max(span.1));
                 }
             },
         );
+        if let RecentPeriod::Custom(mut a, mut b) = self.home.period
+            && custom_range(&mut head, "recent_dates", &mut a, &mut b)
+        {
+            self.home.period = RecentPeriod::Custom(a, b);
+        }
         head.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !self.home.search.is_empty() && ui.small_button("×").on_hover_text("Clear the search").clicked() {
                 self.home.search.clear();
@@ -972,7 +1005,7 @@ fn truncated(p: &egui::Painter, left_center: Pos2, width: f32, text: &str, font:
 }
 
 /// A small chevron: pointing down for descending, up for ascending.
-fn chevron(p: &egui::Painter, c: Pos2, down: bool, col: Color32) {
+pub(super) fn chevron(p: &egui::Painter, c: Pos2, down: bool, col: Color32) {
     let (w, dy) = (4.5, if down { 2.5 } else { -2.5 });
     let s = Stroke::new(1.3, col);
     p.line_segment([pos2(c.x - w, c.y - dy), pos2(c.x, c.y + dy)], s);

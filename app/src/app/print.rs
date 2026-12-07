@@ -82,7 +82,7 @@ fn legend(kind: ReportKind) -> &'static str {
 impl App {
     /// Lays the report out for printing and opens it with the Print window.
     pub(super) fn print_report(&mut self, name: &str, description: &str, kind: ReportKind, period: Period) {
-        let (from, to) = period.range();
+        let (from, to) = period.range(&self.ledger);
         let table = self.report_table(kind, from, to);
         let chart = chart_svg(&bars(kind, &table.header, &table.rows, &table.bold));
         let mut rows_html = String::new();
@@ -136,7 +136,7 @@ impl App {
 </body></html>"#,
             title = esc(name),
             desc = esc(description),
-            range_label = esc(period.label()),
+            range_label = esc(&period.label()),
             from = fmt_date(from),
             to = fmt_date(to),
             chart = chart,
