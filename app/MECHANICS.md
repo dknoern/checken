@@ -168,8 +168,9 @@ with Quicken's Web Connect header):
   transactions, and saves them there at once, so ledger.json exists from the first launch
   (Mac: ~/Library/Application Support/Checken; elsewhere ~/.checken). A file that can't be
   read is renamed "ledger (couldn't be read) <date>.json" and the sample is shown.
-- File > Show Data File in Finder (also in the ⋯ menu; "in Explorer" on Windows) saves the file
-  if it's missing, shows it selected in Finder and puts its full path in the status line.
+- Settings › Data File › Show in Finder ("in Explorer" on Windows) saves the file if it's
+  missing, shows it selected in Finder and puts its full path in the status line. (It replaced
+  the File menu's Show Data File in Finder.) See "Settings" below.
 - Purge All Data… asks first: the person must tick "I understand this can't be undone."
   before the red Purge button works; Cancel or Escape leaves everything as it was.
 - Purging erases everything in Checken's data folder (ledger, safety copies, automatic backups; the folder itself stays, so an open Finder window keeps showing it), then
@@ -323,6 +324,33 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   category, search text, or a group of accounts ("All Banking Accounts") in place of All Accounts.
   A single account's own register doesn't count. Clicking it puts every filter back (a group of
   accounts goes back to All Accounts) and the button disappears.
+
+## Settings (Checken › Settings…, ⌘,; also in the ⋯ menu)
+
+- One window, "Checken Settings", with two grey panels and Done (Escape closes it too). Changes
+  happen at once; there's nothing to cancel.
+- Data File: Location as folder chips (home › Library › Application Support › Checken ›
+  ledger.json; the full path on hover), Change…, Reset (only when moved) and Show in Finder; a
+  lock line (green "Encrypted (AES-256)… Keychain…", orange when saved without encryption, red
+  when it couldn't be opened); size and "last saved <date> at <time>"; what's kept there.
+- Change… picks a folder. A folder named Checken is used as it is; any other gets a Checken
+  folder inside it. Checken writes the data file there (encrypted), reads it back and checks it
+  matches, then remembers the folder, removes the old file and moves the safety copies
+  ("ledger….json") and an older Checken's plaid-tokens.json along; an emptied Checken folder
+  elsewhere is removed. Any failure leaves the data where it was. Reset moves it all back to
+  Checken's own folder.
+- A folder that already has a ledger.json is never overwritten: nothing moves, and the window
+  offers Use That File (switch to the file there; the current one stays where it was) or Cancel.
+- Where the data is lives in settings.json in Checken's own folder (Mac: ~/Library/Application
+  Support/Checken; elsewhere ~/.checken), which never moves.
+- If the chosen folder isn't there at launch (a drive not connected), Checken starts empty, saves
+  nothing and says so; Settings then offers "Choose Folder With Your Data…" and Reset, which
+  switch to a folder's data file without moving anything.
+- Backups: "Save to" chips (Documents until changed), Backup Folder… and Reset. Save a Backup and
+  Restore from Backup open there (Documents if that folder is gone).
+- Check hooks: CHECKEN_SETTINGS=1 opens the window at start; the move is tested by
+  `cargo test -- --ignored moves_the_data_folder` (with CHECKEN_DATA_DIR and
+  CHECKEN_KEYCHAIN_SERVICE set to scratch values).
 
 ## Sorting the register (click a column heading)
 

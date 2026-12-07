@@ -298,15 +298,161 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
     f.sync_all()
 }
 
-pub fn data_path() -> PathBuf {
-    // CHECKEN_DATA_DIR puts the data somewhere else (for developers testing
-    // without touching their real data).
+/// Checken's own folder: where the data lives unless Settings moved it, and
+/// where settings.json (which says where it went) always stays.
+/// CHECKEN_DATA_DIR puts it somewhere else (for developers testing without
+/// touching their real data).
+pub fn base_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("CHECKEN_DATA_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir).join("ledger.json");
+        return PathBuf::from(dir);
     }
     let home = home_dir();
-    let dir = if cfg!(target_os = "macos") { home.join("Library/Application Support/Checken") } else { home.join(".checken") };
-    dir.join("ledger.json")
+    if cfg!(target_os = "macos") { home.join("Library/Application Support/Checken") } else { home.join(".checken") }
+}
+
+/// Checken's settings that live outside the data file: where the data file
+/// is, and where Save a Backup starts.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// The folder holding ledger.json and its safety copies; the base folder when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_folder: Option<PathBuf>,
+    /// Where Save a Backup and Restore from Backup open; Documents when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_folder: Option<PathBuf>,
+}
+
+fn settings_path() -> PathBuf {
+    base_dir().join("settings.json")
+}
+
+static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+
+pub fn settings() -> Settings {
+    let mut s = SETTINGS.lock().unwrap();
+    s.get_or_insert_with(|| std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+        .clone()
+}
+
+pub fn save_settings(new: &Settings) -> Result<(), String> {
+    private_dir(&base_dir())?;
+    let text = serde_json::to_string_pretty(new).map_err(|e| e.to_string())?;
+    write_atomic(&settings_path(), text.as_bytes())?;
+    *SETTINGS.lock().unwrap() = Some(new.clone());
+    Ok(())
+}
+
+/// The folder the data file is in (Settings › Data File).
+pub fn data_dir() -> PathBuf {
+    settings().data_folder.unwrap_or_else(base_dir)
+}
+
+pub fn data_path() -> PathBuf {
+    data_dir().join("ledger.json")
+}
+
+/// Whether the data folder was moved away from Checken's own folder.
+pub fn data_moved() -> bool {
+    settings().data_folder.is_some()
+}
+
+/// The folder a picked folder stands for: a folder named Checken is used as
+/// it is, any other gets a Checken folder inside it, so the data file and its
+/// safety copies never spill into Documents or a cloud folder's top level.
+/// Checken's own folder means the default (None).
+pub fn data_folder_for(picked: &std::path::Path) -> Option<PathBuf> {
+    let dir = if picked.file_name().is_some_and(|n| n == "Checken") { picked.to_path_buf() } else { picked.join("Checken") };
+    if same_dir(&dir, &base_dir()) { None } else { Some(dir) }
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// What a move of the data folder found.
+pub enum MoveError {
+    /// The folder already has a Checken data file; nothing was changed.
+    HasData(PathBuf),
+    Failed(String),
+}
+
+/// Settings › Data File › Change… / Reset: moves the data file and its safety
+/// copies to `to` (Checken's own folder when None) and remembers it.
+///
+/// The ledger is written there first and read back to make sure it opens and
+/// matches; only then does Checken switch to it and remove the old file, so a
+/// failure anywhere leaves the data where it was. A folder that already has a
+/// data file is refused (HasData), never overwritten.
+pub fn move_data_folder(ledger: &Ledger, to: Option<PathBuf>) -> Result<String, MoveError> {
+    let from_dir = data_dir();
+    let to_dir = to.clone().unwrap_or_else(base_dir);
+    if same_dir(&from_dir, &to_dir) {
+        return Err(MoveError::Failed("your data is already in that folder".into()));
+    }
+    if data_locked() {
+        return Err(MoveError::Failed("your data file couldn't be opened, so there's nothing to move; use \"Use a Data File There\" instead".into()));
+    }
+    let to_file = to_dir.join("ledger.json");
+    if to_file.exists() {
+        return Err(MoveError::HasData(to_dir));
+    }
+    let fail = |e: String| MoveError::Failed(e);
+    private_dir(&to_dir).map_err(fail)?;
+    write_atomic(&to_file, sealed_or_plain(ledger).map_err(fail)?.as_bytes()).map_err(fail)?;
+    // Read it back: it must open and hold exactly what's in Checken now.
+    let same = read_ledger_file(&to_file, None)
+        .ok()
+        .and_then(|l| Some(serde_json::to_string(&l).ok()? == serde_json::to_string(ledger).ok()?))
+        .unwrap_or(false);
+    let mut s = settings();
+    s.data_folder = to;
+    if !same {
+        let _ = std::fs::remove_file(&to_file);
+        return Err(fail("the copy written there didn't read back the same, so your data stayed where it was".into()));
+    }
+    if let Err(e) = save_settings(&s) {
+        let _ = std::fs::remove_file(&to_file);
+        return Err(fail(format!("couldn't remember the new folder ({e}), so your data stayed where it was")));
+    }
+    let _ = std::fs::remove_file(from_dir.join("ledger.json"));
+    // Safety copies (and an older Checken's bank tokens) go along.
+    let mut moved = 0;
+    if let Ok(entries) = std::fs::read_dir(&from_dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ours = (name.starts_with("ledger") && name.ends_with(".json")) || name == "plaid-tokens.json";
+            if !ours || !e.path().is_file() || to_dir.join(&name).exists() {
+                continue;
+            }
+            let dest = to_dir.join(&name);
+            let ok = std::fs::rename(e.path(), &dest).is_ok()
+                || (std::fs::copy(e.path(), &dest).is_ok() && std::fs::remove_file(e.path()).is_ok());
+            if ok {
+                moved += 1;
+            }
+        }
+    }
+    // A Checken folder the data was moved out of goes if it's now empty.
+    if !same_dir(&from_dir, &base_dir()) {
+        let _ = std::fs::remove_dir(&from_dir);
+    }
+    let copies = match moved {
+        0 => String::new(),
+        1 => " with its safety copy".into(),
+        n => format!(" with its {n} safety copies"),
+    };
+    Ok(format!("Moved your data file{copies} to {}.", to_dir.display()))
+}
+
+/// Settings › Use a Data File There: points Checken at a folder's own data
+/// file (or Checken's folder when None) without moving anything; the caller
+/// loads it. The data where Checken was stays as it is.
+pub fn use_data_folder(to: Option<PathBuf>) -> Result<(), String> {
+    let mut s = settings();
+    s.data_folder = to;
+    save_settings(&s)?;
+    LOCKED.store(false, Ordering::SeqCst);
+    Ok(())
 }
 
 use std::sync::Mutex;
@@ -462,6 +608,17 @@ impl Ledger {
     pub fn load_with(may_write: bool) -> Ledger {
         use crate::vault::KeySource;
         let path = data_path();
+        // A data folder chosen in Settings that isn't there (a drive that isn't
+        // connected, a cloud folder that went away): nothing is saved until it's
+        // back or Settings points elsewhere, so the data can't end up split.
+        if may_write && data_moved() && !data_dir().is_dir() {
+            LOCKED.store(true, Ordering::SeqCst);
+            set_note(format!(
+                "Checken can't find your data folder ({}). Connect the drive it's on and open Checken again, or choose it in Settings. Nothing is being saved.",
+                data_dir().display()
+            ));
+            return Ledger::starter();
+        }
         let Ok(text) = std::fs::read_to_string(&path) else {
             let mut l = Ledger::sample();
             l.normalize_categories();
@@ -1032,6 +1189,45 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Moving the data folder away and back, and refusing a folder that
+    /// already has data. Uses the password store, so it runs only when asked,
+    /// in a scratch folder: CHECKEN_DATA_DIR=<empty temp dir>
+    /// CHECKEN_KEYCHAIN_SERVICE=Checken-dev-test cargo test -- --ignored moves_the_data_folder
+    #[test]
+    #[ignore]
+    fn moves_the_data_folder() {
+        let base = base_dir();
+        assert!(std::env::var_os("CHECKEN_DATA_DIR").is_some(), "set CHECKEN_DATA_DIR to a scratch folder");
+        let mut l = Ledger::sample();
+        l.normalize_categories();
+        l.save().unwrap();
+        l.save_safety_to(&base.join("ledger before import 2026-01-01 000000.json")).unwrap();
+        let away = base.join("Cloud").join("Checken");
+        assert_eq!(data_folder_for(&base.join("Cloud")), Some(away.clone()));
+
+        let note = move_data_folder(&l, Some(away.clone())).ok().unwrap();
+        assert!(note.contains("safety copy"), "{note}");
+        assert_eq!(data_path(), away.join("ledger.json"));
+        assert!(!base.join("ledger.json").exists());
+        assert!(away.join("ledger before import 2026-01-01 000000.json").exists());
+        assert!(base.join("settings.json").exists());
+        let back = read_ledger_file(&data_path(), None).ok().unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&l).unwrap());
+        assert!(crate::vault::key_source(&std::fs::read_to_string(data_path()).unwrap()).is_some(), "still encrypted");
+
+        // Back home; the emptied Checken folder goes.
+        move_data_folder(&l, None).ok().unwrap();
+        assert_eq!(data_path(), base.join("ledger.json"));
+        assert!(base.join("ledger.json").exists() && !away.exists());
+
+        // A folder that already has data is never overwritten.
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::write(away.join("ledger.json"), "{}").unwrap();
+        assert!(matches!(move_data_folder(&l, Some(away.clone())), Err(MoveError::HasData(_))));
+        assert_eq!(std::fs::read_to_string(away.join("ledger.json")).unwrap(), "{}");
+        assert_eq!(data_path(), base.join("ledger.json"));
+    }
 
     #[test]
     fn backups_leave_out_the_bank_sync_key() {

@@ -124,8 +124,11 @@ and unlink a bank.
 | Windows and Linux | `~/.checken/` (in your home folder) |
 
 Everything is in `ledger.json` in that folder, saved automatically as you work, along with
-safety copies made before imports and restores. **File ▸ Show Data File in Finder** opens the
-folder. Use **File ▸ Save a Backup…** to keep a copy somewhere else.
+safety copies made before imports and restores. **Checken ▸ Settings…** (⌘,, or the ⋯ menu)
+shows exactly where it is, whether it's encrypted and when it was last saved, with **Show in
+Finder**. **Change…** moves the data file and its safety copies to a `Checken` folder inside any
+folder you pick (another drive, a cloud folder); **Reset** moves them back. Settings also picks
+the folder **Save a Backup…** opens in. Use **File ▸ Save a Backup…** to keep a copy somewhere else.
 
 `ledger.json` and its safety copies are **encrypted** (AES-256-GCM). The key is kept in your
 computer's password store (the macOS Keychain, Windows Credential Manager, or the Linux keyring),

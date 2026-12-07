@@ -12,6 +12,7 @@ mod plaid_ui;
 mod library;
 mod print;
 mod register;
+mod settings;
 mod reports;
 mod updates;
 mod widgets;
@@ -103,6 +104,8 @@ struct App {
     pending_purge: Option<filemenu::PurgeDialog>,
     /// The password window: Save a Backup, or opening a protected backup.
     pending_password: Option<filemenu::PasswordDialog>,
+    /// The Settings window, while it's open.
+    settings_window: Option<settings::SettingsWindow>,
     /// The register opened from a transaction on Home shows "Back to Home"
     /// (the register it opened: an account, or None for All Transactions; it
     /// goes when the register shows anything else).
@@ -226,6 +229,8 @@ impl App {
                 None
             },
             back_home: None,
+            // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
+            settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
             pending_import: None,
             pending_dedupe: None,
@@ -447,10 +452,6 @@ impl App {
                 ui.close();
                 self.choose_restore();
             }
-            if ui.button(filemenu::SHOW_DATA_LABEL).clicked() {
-                ui.close();
-                self.show_data_file();
-            }
             if ui.button("Import Quicken CSV File…").clicked() {
                 ui.close();
                 self.choose_import(importer::Source::Quicken);
@@ -487,6 +488,10 @@ impl App {
                 self.plaid_open_settings();
             }
             ui.separator();
+            if ui.button("Settings…").clicked() {
+                ui.close();
+                self.open_settings();
+            }
             if ui.button("Check for Updates…").clicked() {
                 ui.close();
                 let ctx = ui.ctx().clone();
@@ -1080,6 +1085,7 @@ impl eframe::App for App {
         self.report_dialog(&ctx);
         self.restore_dialog(&ctx);
         self.password_dialog(&ctx);
+        self.settings_window(&ctx);
         self.purge_dialog(&ctx);
         self.updates_dialog(&ctx);
         self.plaid_dialogs(&ctx);

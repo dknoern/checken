@@ -74,6 +74,8 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
         &[
             &PredefinedMenuItem::about(Some("About Checken"), Some(about)),
             &PredefinedMenuItem::separator(),
+            &item("settings", "Settings…", key(cmd, Code::Comma)),
+            &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::services(None),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::hide(Some("Hide Checken")),
@@ -107,7 +109,6 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
             &PredefinedMenuItem::separator(),
             &item("backup", "Save a Backup…", key(cmd | Modifiers::SHIFT, Code::KeyB)),
             &item("restore", "Restore from Backup…", None),
-            &item("show_data", SHOW_DATA_LABEL, None),
             &PredefinedMenuItem::separator(),
             &import,
             &PredefinedMenuItem::separator(),
@@ -178,17 +179,23 @@ pub fn install(_ctx: &egui::Context) -> Option<MenuBar> {
     None
 }
 
-/// The menu item that shows where Checken keeps its data.
-pub(super) const SHOW_DATA_LABEL: &str = if cfg!(target_os = "macos") {
-    "Show Data File in Finder"
+/// Settings › Data File's button that shows the data file.
+pub(super) const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
 } else if cfg!(windows) {
-    "Show Data File in Explorer"
+    "Show in Explorer"
 } else {
-    "Show Data Folder"
+    "Open Folder"
 };
 
 pub(super) fn documents_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).map(|h| h.join("Documents")).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Where Save a Backup and Restore from Backup open: the folder chosen in
+/// Settings when it's there, Documents otherwise.
+pub(super) fn backup_dir() -> PathBuf {
+    crate::model::settings().backup_folder.filter(|d| d.is_dir()).unwrap_or_else(documents_dir)
 }
 
 impl App {
@@ -209,7 +216,7 @@ impl App {
                 }
                 "backup" => self.save_backup(),
                 "restore" => self.choose_restore(),
-                "show_data" => self.show_data_file(),
+                "settings" => self.open_settings(),
                 "import_quicken_csv" => self.choose_import(super::importer::Source::Quicken),
                 "import_mint_csv" => self.choose_import(super::importer::Source::Mint),
                 "import_fidelity_csv" => self.choose_import(super::importer::Source::Fidelity),
@@ -249,7 +256,7 @@ impl App {
         let name = format!("Checken Backup {}.json", today().format("%Y-%m-%d"));
         let picked = rfd::FileDialog::new()
             .set_title("Save a Backup")
-            .set_directory(documents_dir())
+            .set_directory(backup_dir())
             .set_file_name(&name)
             .add_filter("Checken backup", &["json"])
             .save_file();
@@ -289,7 +296,7 @@ impl App {
     pub(super) fn choose_restore(&mut self) {
         let picked = rfd::FileDialog::new()
             .set_title("Restore from Backup")
-            .set_directory(documents_dir())
+            .set_directory(backup_dir())
             .add_filter("Checken backup", &["json"])
             .pick_file();
         let Some(path) = picked else { return };
