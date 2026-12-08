@@ -7,10 +7,26 @@
 # Intel Macs (as the GitHub build does).
 #
 # Steps: build the release program, make Checken.app (program, Info.plist,
-# the icon from assets/icon.png as an .icns), sign it for this Mac (ad hoc),
-# then put the app and an Applications shortcut into a compressed .dmg.
-# Uses only tools that come with macOS (sips, iconutil, codesign, hdiutil)
-# and cargo.
+# the icon from assets/icon.png as an .icns), sign it, then put the app and an
+# Applications shortcut into a compressed .dmg.
+# Uses only tools that come with macOS (sips, iconutil, codesign, hdiutil,
+# notarytool, stapler) and cargo.
+#
+# Signing. Without settings the app is signed "ad hoc": it runs on the Mac that
+# built it, but a downloaded copy is stopped by macOS ("Apple cannot check it
+# for malicious software"). For a download that opens normally, give a
+# Developer ID (Apple Developer Program) and notarization details:
+#   MACOS_SIGNING_IDENTITY  "Developer ID Application: Your Name (TEAMID)", a
+#                           certificate in your keychain
+# and either
+#   NOTARY_PROFILE          a profile saved once with
+#                           xcrun notarytool store-credentials <name> --apple-id … --team-id …
+# or
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD  (an app-specific password
+#                           from account.apple.com)
+# The app is then signed with the hardened runtime and a secure timestamp,
+# the .dmg is signed, sent to Apple to be notarized, and the ticket is stapled
+# to it, so it opens without a warning even offline.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -76,8 +92,16 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Signing (ad hoc, for this Mac)…"
-codesign --force --deep --sign - "$BUNDLE"
+IDENTITY="${MACOS_SIGNING_IDENTITY:-}"
+if [ -n "$IDENTITY" ]; then
+  echo "==> Signing with $IDENTITY (hardened runtime)…"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BUNDLE/Contents/MacOS/$NAME"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BUNDLE"
+  codesign --verify --strict --verbose=2 "$BUNDLE"
+else
+  echo "==> Signing (ad hoc, for this Mac; set MACOS_SIGNING_IDENTITY for a download others can open)…"
+  codesign --force --deep --sign - "$BUNDLE"
+fi
 
 echo "==> Making $NAME.dmg…"
 STAGE="$WORK/dmg"
@@ -88,6 +112,33 @@ DMG="$DIST/$NAME-$VERSION.dmg"
 rm -f "$DMG"
 hdiutil create -volname "$NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$WORK"
+
+if [ -n "$IDENTITY" ]; then
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+  NOTARY=()
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    NOTARY=(--keychain-profile "$NOTARY_PROFILE")
+  elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+    NOTARY=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+  fi
+  if [ ${#NOTARY[@]} -gt 0 ]; then
+    echo "==> Sending $NAME.dmg to Apple to be notarized (a few minutes)…"
+    RESULT="$(xcrun notarytool submit "$DMG" "${NOTARY[@]}" --wait --output-format json)"
+    echo "$RESULT"
+    if ! echo "$RESULT" | grep -q '"status":"Accepted"'; then
+      ID="$(echo "$RESULT" | sed -nE 's/.*"id":"([^"]+)".*/\1/p')"
+      [ -n "$ID" ] && xcrun notarytool log "$ID" "${NOTARY[@]}" || true
+      echo "Apple did not accept $NAME.dmg (see the log above)." >&2
+      exit 1
+    fi
+    xcrun stapler staple "$DMG"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    echo "Notarized: it opens on any Mac without a warning."
+  else
+    echo "Signed but not notarized (no NOTARY_PROFILE or APPLE_ID/APPLE_TEAM_ID/APPLE_APP_PASSWORD)." >&2
+    echo "Downloaded copies will still be stopped by macOS." >&2
+  fi
+fi
 
 echo
 echo "Done: $DMG"

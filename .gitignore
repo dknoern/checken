@@ -14,6 +14,7 @@ inbox/
 investigation.cany/
 pinned/
 capture/
+questions.json
 
 # Pictures you gave the builder: screenshots of your real accounts in Quicken
 # and Checken, so they stay out of git.

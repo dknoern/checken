@@ -164,8 +164,27 @@ Ready-made installers are attached to each run of the GitHub **Build** workflow
 | Debian / Ubuntu | `checken_<version>_amd64.deb` | `sudo apt install ./checken_<version>_amd64.deb` |
 | Other Linux | `Checken-<version>-linux-x86_64.tar.gz` | Unpack it and run `Checken`. |
 
-The app isn't signed by Apple or Microsoft yet, so the first time you open it macOS may ask you
-to right-click ▸ **Open**, and Windows SmartScreen may ask you to choose **More info ▸ Run anyway**.
+The app isn't notarized by Apple or signed for Microsoft yet. On a Mac, a downloaded copy shows
+"“Checken” can't be opened because Apple cannot check it for malicious software". Click **OK**, then
+open **System Settings ▸ Privacy & Security**, scroll to "Checken was blocked…", click **Open Anyway**
+and confirm (on macOS 14 and earlier, right-click Checken in Applications ▸ **Open** also works).
+That's needed once per download. Windows SmartScreen may ask you to choose **More info ▸ Run anyway**.
+
+To make the warning go away for everyone, the Mac build has to be signed with a Developer ID and
+notarized by Apple, which needs an [Apple Developer Program](https://developer.apple.com/programs/)
+membership. Once you have one, add these repository secrets (Settings ▸ Secrets and variables ▸
+Actions) and the GitHub build signs, notarizes and staples every .dmg by itself:
+
+| Secret | What it is |
+| --- | --- |
+| `MACOS_CERTIFICATE` | Your "Developer ID Application" certificate exported from Keychain Access as a .p12, base64-encoded (`base64 -i cert.p12 \| pbcopy`) |
+| `MACOS_CERTIFICATE_PASSWORD` | The password you gave the .p12 |
+| `MACOS_SIGNING_IDENTITY` | Its name, e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_TEAM_ID` | Your Apple Account email and 10-character team ID |
+| `APPLE_APP_PASSWORD` | An app-specific password from account.apple.com |
+
+`app/scripts/make-dmg.sh` does the same on your own Mac when `MACOS_SIGNING_IDENTITY` and either
+`NOTARY_PROFILE` (from `xcrun notarytool store-credentials`) or the three `APPLE_…` values are set.
 
 ## Building it yourself
 

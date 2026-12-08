@@ -51,7 +51,42 @@ jobs:
       - name: Set the version (0.1.<build number>, or the tag's)
         run: ./scripts/set-version.sh
 
-      - name: Build and package
+      # Signing and notarization, so a downloaded Checken opens without macOS's
+      # "Apple cannot check it for malicious software". Needs an Apple
+      # Developer Program membership and these repository secrets (Settings →
+      # Secrets and variables → Actions); without them the app is signed ad hoc
+      # as before:
+      #   MACOS_CERTIFICATE           the "Developer ID Application" certificate
+      #                               exported as .p12, base64-encoded
+      #   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+      #   MACOS_SIGNING_IDENTITY      e.g. "Developer ID Application: Your Name (TEAMID)"
+      #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD  (app-specific password)
+      - name: Load the Developer ID certificate (when its secrets are set)
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ]; then
+            echo "No MACOS_CERTIFICATE secret: the app will be signed ad hoc (not notarized)."
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Build, sign and package
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: UNIVERSAL=1 ./scripts/make-dmg.sh
 
       - uses: actions/upload-artifact@v4
