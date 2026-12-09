@@ -505,6 +505,24 @@
       "group": "subscriptions",
       "value": "Year so far + remaining charges this year at the latest amount and usual interval",
       "source": "src/app/subs.rs subscription_services, estimate_note"
+    },
+    {
+      "name": "Subscriptions transactions first sort",
+      "group": "subscriptions",
+      "value": "Date, newest first",
+      "source": "src/app/subs.rs SubsState::default line_sort"
+    },
+    {
+      "name": "Subscriptions other payees first sort",
+      "group": "subscriptions",
+      "value": "Year total, largest first",
+      "source": "src/app/subs.rs SubsState::default payee_sort"
+    },
+    {
+      "name": "Subscriptions transaction click",
+      "group": "subscriptions",
+      "value": "Opens it selected in its account's register with Back to Subscriptions",
+      "source": "src/app/subs.rs SubsAct::OpenTxn; src/app/register.rs back_subs"
     }
   ]
 }

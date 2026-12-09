@@ -382,6 +382,13 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   billing, the estimate note, then its transactions in that year and those accounts, newest first
   (Date, Description as written, Account, Category, Amount; charges red, refunds green) and a
   Total that matches its line. Clicking it again lets it go.
+  - Its headings sort it (Date and Amount start newest / largest charge first, Description,
+    Account and Category A–Z; again reverses; refunds sort after charges by amount). It opens
+    sorted by Date, newest first; the heading in use is blue with an arrow.
+  - Clicking any cell of a transaction (the description turns blue and underlined under the
+    pointer) opens it selected in its account's register, with "‹ Back to Subscriptions" above
+    the title. That link goes back to the Subscriptions tab with the accounts it showed (an
+    account, a heading or All Accounts), the year, ranking and picked service as they were.
 - Corrections (kept in the data file, so they last):
   - Rename… (panel or right-click): a name field; Save or Enter keeps it, an empty name goes back to
     the found one, Cancel leaves it.
@@ -393,12 +400,18 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     "Left out by you (n)" under the list, open, with Count it to bring it back.
   - "Add a subscription from your other payees in <year> (n)" (closed to start): every other payee
     with spending in the year, largest first (Payee, Billed, the year's total), each with Count it.
+  - Both payee lists sort by their headings (Payee A–Z, Billed shortest interval first, the year's
+    total largest first; again reverses; the same order for both). Each payee's name is a blue
+    link: clicking it shows its transactions in the panel above (with Count it in place of Don't
+    count it) and scrolls the panel into view; clicking it again lets it go.
 - Sample data has TuneWave Music ($10.99 monthly), Daily Ledger Digital ($4.00 monthly; one month
   billed as "DAILYLEDGER.COM*SUB"), Streamly ($15.99 monthly, with a $5.00 credit) and a yearly
   CloudVault Backup ($99, in Shopping, not found on its own).
 - Check hooks: POCKET_LEDGER_VIEW=subscriptions; CHECKEN_SUBS_YEAR=<YYYY>;
   CHECKEN_SUBS_SORT=<name|total|estimate>[-up|-down]; CHECKEN_SUBS_PICK=<service name>;
-  CHECKEN_SUBS_OTHERS=1 (opens the other payees).
+  CHECKEN_SUBS_OTHERS=1 (opens the other payees); CHECKEN_SUBS_LINE_SORT=<0 Date..4 Amount>[-up|-down];
+  CHECKEN_SUBS_PAYEE_SORT=<0 Payee|1 Billed|2 total>[-up|-down]; CHECKEN_SUBS_OPEN=1 (opens the
+  picked service's newest transaction in its register).
 
 ## Settings (Checken › Settings…, ⌘,; also in the ⋯ menu)
 

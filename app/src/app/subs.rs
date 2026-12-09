@@ -23,11 +23,20 @@ pub struct SubsState {
     pub picked: Option<String>,
     /// A service being renamed, and the name typed so far.
     pub renaming: Option<(String, String)>,
+    /// The picked service's transactions: column (0 Date, 1 Description, 2 Account,
+    /// 3 Category, 4 Amount) and whether it runs newest / largest / Z first.
+    pub line_sort: (usize, bool),
+    /// The payees not counted: column (0 Payee, 1 Billed, 2 the year's total) and direction.
+    pub payee_sort: (usize, bool),
+    /// Scroll the picked service's panel into view (it was picked lower down).
+    pub reveal: bool,
+    /// For checks: open the picked service's newest transaction at start.
+    pub open_first: bool,
 }
 
 impl Default for SubsState {
     fn default() -> Self {
-        SubsState { year: None, sort: (SubsSort::Total, true), picked: None, renaming: None }
+        SubsState { year: None, sort: (SubsSort::Total, true), picked: None, renaming: None, line_sort: (0, true), payee_sort: (2, true), reveal: false, open_first: false }
     }
 }
 
@@ -47,6 +56,21 @@ impl SubsState {
             s.sort = (col, dir.map_or(col != SubsSort::Name, |d| d == "down"));
         }
         s.picked = std::env::var("CHECKEN_SUBS_PICK").ok().map(|v| squash(&v));
+        // CHECKEN_SUBS_LINE_SORT / CHECKEN_SUBS_PAYEE_SORT=<column number>[-up|-down];
+        // CHECKEN_SUBS_OPEN=1 opens the picked service's newest transaction.
+        let col_sort = |name: &str| {
+            std::env::var(name).ok().and_then(|v| {
+                let (c, d) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+                c.parse::<usize>().ok().map(|c| (c, d != Some("up")))
+            })
+        };
+        if let Some(x) = col_sort("CHECKEN_SUBS_LINE_SORT") {
+            s.line_sort = x;
+        }
+        if let Some(x) = col_sort("CHECKEN_SUBS_PAYEE_SORT") {
+            s.payee_sort = x;
+        }
+        s.open_first = std::env::var("CHECKEN_SUBS_OPEN").as_deref() == Ok("1");
         s
     }
 }
@@ -420,6 +444,12 @@ impl App {
         let est: f64 = shown.iter().map(|s| s.estimate.unwrap_or(s.total)).sum();
         let so_far = if this_year { format!("{year} so far") } else { format!("{year} total") };
         let mut act: Option<SubsAct> = None;
+        if std::mem::take(&mut self.subs.open_first)
+            && let Some(s) = self.subs.picked.as_ref().and_then(|k| all.iter().find(|s| &s.key == k))
+            && let Some(l) = s.lines.last()
+        {
+            act = Some(SubsAct::OpenTxn(l.1, self.ledger.transactions[l.0].id));
+        }
 
         egui::ScrollArea::vertical().id_salt("subs_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(6.0);
@@ -504,8 +534,11 @@ impl App {
             if let Some(s) = self.subs.picked.as_ref().and_then(|k| all.iter().find(|s| &s.key == k)) {
                 ui.add_space(14.0);
                 let mut renaming = self.subs.renaming.take();
-                self.service_panel(ui, s, &all, year, &mut act, &mut renaming);
+                let r = ui.scope(|ui| self.service_panel(ui, s, &all, year, &mut act, &mut renaming)).response.rect;
                 self.subs.renaming = renaming;
+                if std::mem::take(&mut self.subs.reveal) {
+                    ui.scroll_to_rect(r, Some(Align::TOP));
+                }
             }
 
             // Payees that aren't counted: left out by hand, then everything else spent on this year.
@@ -515,10 +548,22 @@ impl App {
                 .iter()
                 .filter(|s| !s.counted && !self.ledger.subscriptions.exclude.contains(&s.key) && s.total > 0.004)
                 .collect();
-            others.sort_by(|a, b| b.total.total_cmp(&a.total));
+            let (pc, pd) = self.subs.payee_sort;
+            let order = |a: &&Service, b: &&Service| {
+                let o = match pc {
+                    0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    1 => a.cadence.days().cmp(&b.cadence.days()),
+                    _ => a.total.total_cmp(&b.total),
+                };
+                if pd { o.reverse() } else { o }
+            };
+            others.sort_by(order);
+            let mut left_out = left_out;
+            left_out.sort_by(order);
+            let picked = self.subs.picked.clone();
             if !left_out.is_empty() {
                 egui::CollapsingHeader::new(RichText::new(format!("Left out by you ({})", left_out.len())).strong()).id_salt("subs_left_out").default_open(true).show(ui, |ui| {
-                    payee_lines(ui, "subs_left_grid", &left_out, year, "Count this service again", &mut act);
+                    payee_lines(ui, "subs_left_grid", &left_out, year, "Count this service again", (pc, pd), picked.as_deref(), &mut act);
                 });
             }
             egui::CollapsingHeader::new(RichText::new(format!("Add a subscription from your other payees in {year} ({})", others.len())).strong())
@@ -526,7 +571,7 @@ impl App {
                 .default_open(std::env::var("CHECKEN_SUBS_OTHERS").is_ok())
                 .show(ui, |ui| {
                     ui.label(RichText::new("Anything Checken didn't recognise as a subscription. Count one to add it to the list.").size(12.5).color(MUTED));
-                    payee_lines(ui, "subs_other_grid", &others, year, "Add this payee to the subscriptions", &mut act);
+                    payee_lines(ui, "subs_other_grid", &others, year, "Add this payee to the subscriptions", (pc, pd), picked.as_deref(), &mut act);
                 });
             ui.add_space(20.0);
         });
@@ -539,7 +584,22 @@ impl App {
     fn service_panel(&self, ui: &mut egui::Ui, s: &Service, all: &[Service], year: i32, act: &mut Option<SubsAct>, renaming: &mut Option<(String, String)>) {
         let (from, to, this_year) = year_span(year);
         let txns = &self.ledger.transactions;
-        let lines: Vec<&(usize, u32, f64)> = s.lines.iter().rev().filter(|l| txns[l.0].date >= from && txns[l.0].date <= to).collect();
+        let mut lines: Vec<&(usize, u32, f64)> = s.lines.iter().rev().filter(|l| txns[l.0].date >= from && txns[l.0].date <= to).collect();
+        let cat_of = |t: &Transaction| if !t.splits.is_empty() { "Split".to_string() } else if t.category.is_empty() { "Uncategorized".into() } else { t.category.clone() };
+        // Sorted by the heading picked; newest first to start, the order kept for ties.
+        let (lc, ld) = self.subs.line_sort;
+        lines.sort_by(|a, b| {
+            let (ta, tb) = (&txns[a.0], &txns[b.0]);
+            let o = match lc {
+                1 => ta.payee.to_lowercase().cmp(&tb.payee.to_lowercase()),
+                2 => self.ledger.account_name(a.1).to_lowercase().cmp(&self.ledger.account_name(b.1).to_lowercase()),
+                3 => cat_of(ta).to_lowercase().cmp(&cat_of(tb).to_lowercase()),
+                // The cost: charges largest first, refunds last.
+                4 => (-a.2).total_cmp(&-b.2),
+                _ => (ta.date, ta.id).cmp(&(tb.date, tb.id)),
+            };
+            if ld { o.reverse() } else { o }
+        });
         let title = format!("{} · {}", s.name, if this_year { format!("{year} so far") } else { year.to_string() });
         panel(ui, &title, |ui| {
             ui.horizontal(|ui| {
@@ -551,8 +611,12 @@ impl App {
                 parts.push(s.cadence.label());
                 ui.label(RichText::new(parts.join("  ·  ")).color(MUTED));
                 right_or_after(ui, 330.0, |ui| {
-                    if ui.button("Don't count it").on_hover_text("Leave this service out of the summary").clicked() {
-                        *act = Some(SubsAct::Exclude(s.key.clone()));
+                    if s.counted {
+                        if ui.button("Don't count it").on_hover_text("Leave this service out of the summary").clicked() {
+                            *act = Some(SubsAct::Exclude(s.key.clone()));
+                        }
+                    } else if ui.button("Count it").on_hover_text("Add it to the subscriptions").clicked() {
+                        *act = Some(SubsAct::Include(s.key.clone()));
                     }
                     let others: Vec<&Service> = all.iter().filter(|o| o.counted && o.key != s.key).collect();
                     ui.add_enabled_ui(!others.is_empty(), |ui| {
@@ -598,20 +662,41 @@ impl App {
             if lines.is_empty() {
                 ui.label(RichText::new(format!("No charges in {year} in these accounts.")).color(MUTED));
             } else {
+                let hover_id = ui.make_persistent_id("subs_lines_hover");
+                let hover: Option<usize> = ui.data(|d| d.get_temp(hover_id));
+                let mut hover_now = None;
                 egui::Grid::new("subs_lines").num_columns(5).spacing([28.0, 6.0]).striped(true).min_col_width(80.0).show(ui, |ui| {
-                    for h in ["Date", "Description", "Account", "Category", "Amount"] {
-                        ui.label(RichText::new(h).strong().color(Color32::from_gray(70)));
+                    for (c, h) in ["Date", "Description", "Account", "Category", "Amount"].into_iter().enumerate() {
+                        if sort_heading(ui, h, c, (lc, ld)) {
+                            *act = Some(SubsAct::LineSort(c));
+                        }
                     }
                     ui.end_row();
-                    for (ti, acct, amt) in &lines {
+                    for (i, (ti, acct, amt)) in lines.iter().enumerate() {
                         let t = &txns[*ti];
-                        ui.label(fmt_date(t.date));
-                        ui.label(&t.payee);
-                        ui.label(self.ledger.account_name(*acct));
-                        let cat = if !t.splits.is_empty() { "Split".to_string() } else if t.category.is_empty() { "Uncategorized".into() } else { t.category.clone() };
-                        ui.label(cat);
+                        let lit = hover == Some(i);
+                        let cells = [fmt_date(t.date), t.payee.clone(), self.ledger.account_name(*acct), cat_of(t)];
+                        let mut clicked = false;
+                        for (j, c) in cells.into_iter().enumerate() {
+                            let mut text = RichText::new(c);
+                            if lit && j == 1 {
+                                text = text.color(ACCENT).underline();
+                            }
+                            let r = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click()));
+                            if r.hovered() {
+                                hover_now = Some(i);
+                            }
+                            clicked |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open it in its account's register").clicked();
+                        }
                         let text = RichText::new(signed_money(*amt));
-                        ui.label(if *amt < 0.0 { text.color(RED) } else { text.color(GREEN) });
+                        let r = ui.add(egui::Label::new(if *amt < 0.0 { text.color(RED) } else { text.color(GREEN) }).selectable(false).sense(Sense::click()));
+                        if r.hovered() {
+                            hover_now = Some(i);
+                        }
+                        clicked |= r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        if clicked {
+                            *act = Some(SubsAct::OpenTxn(*acct, t.id));
+                        }
                         ui.end_row();
                     }
                     ui.label(RichText::new("Total").strong());
@@ -621,6 +706,16 @@ impl App {
                     ui.label(RichText::new(signed_money(-s.total)).strong());
                     ui.end_row();
                 });
+                if hover_now != hover {
+                    ui.data_mut(|d| match hover_now {
+                        Some(i) => {
+                            d.insert_temp(hover_id, i);
+                        }
+                        None => d.remove::<usize>(hover_id),
+                    });
+                    ui.ctx().request_repaint();
+                }
+                ui.label(RichText::new("Click a heading to sort; click a transaction to open it in its register.").size(12.0).color(MUTED));
             }
             // The descriptions billed under it: one can move out to a service of its own.
             if s.variants.len() > 1 {
@@ -686,6 +781,27 @@ impl App {
                 prefs.include.insert(into.clone());
                 self.subs.picked = Some(into);
             }
+            SubsAct::LineSort(c) => {
+                let (lc, ld) = self.subs.line_sort;
+                // Dates and amounts start newest / largest first, words A–Z.
+                self.subs.line_sort = if lc == c { (c, !ld) } else { (c, c == 0 || c == 4) };
+            }
+            SubsAct::PayeeSort(c) => {
+                let (pc, pd) = self.subs.payee_sort;
+                self.subs.payee_sort = if pc == c { (c, !pd) } else { (c, c == 2) };
+            }
+            SubsAct::OpenTxn(account, id) => {
+                let back = (self.acct_filter, self.scope);
+                self.open_from_home(account, id);
+                self.home.picked = None;
+                self.back_subs = Some(back);
+            }
+            SubsAct::Reveal(k) => {
+                let again = self.subs.picked.as_ref() == Some(&k);
+                self.subs.picked = if again { None } else { Some(k) };
+                self.subs.renaming = None;
+                self.subs.reveal = !again;
+            }
             SubsAct::MoveOut(sq) => {
                 // Its own service, keyed by the description itself, counted.
                 let key = format!("~{sq}");
@@ -709,6 +825,14 @@ enum SubsAct {
     CancelRename,
     Merge(String, String),
     MoveOut(String),
+    /// Sort the picked service's transactions by this column (again reverses).
+    LineSort(usize),
+    /// Sort the payees not counted by this column (again reverses).
+    PayeeSort(usize),
+    /// Open a transaction (account, id) in its register, with a way back.
+    OpenTxn(u32, u64),
+    /// Show a payee's transactions from the lists below (scrolled into view).
+    Reveal(String),
 }
 
 /// A service's right-click menu.
@@ -736,16 +860,51 @@ fn service_menu(ui: &mut egui::Ui, s: &Service, all: &[Service], act: &mut Optio
     }
 }
 
-/// Payees that aren't counted, each with a button to count it.
-fn payee_lines(ui: &mut egui::Ui, id: &str, list: &[&Service], year: i32, tip: &str, act: &mut Option<SubsAct>) {
+/// A table heading that sorts: blue with an arrow when it's the column in
+/// use. Returns whether it was clicked.
+fn sort_heading(ui: &mut egui::Ui, label: &str, col: usize, sort: (usize, bool)) -> bool {
+    let on = sort.0 == col;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let color = if on { ACCENT } else { Color32::from_gray(70) };
+        let r = ui.add(egui::Label::new(RichText::new(label).strong().color(color)).selectable(false).sense(Sense::click()));
+        if on {
+            let (cr, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), Sense::hover());
+            super::home::chevron(ui.painter(), cr.center(), sort.1, ACCENT);
+        }
+        let tip = if on { format!("Sorted by {}. Click to reverse", label.to_lowercase()) } else { format!("Sort by {}", label.to_lowercase()) };
+        r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+    })
+    .inner
+}
+
+/// Payees that aren't counted, each with a button to count it. Headings
+/// sort; a payee's name shows its transactions.
+#[allow(clippy::too_many_arguments)]
+fn payee_lines(ui: &mut egui::Ui, id: &str, list: &[&Service], year: i32, tip: &str, sort: (usize, bool), picked: Option<&str>, act: &mut Option<SubsAct>) {
     egui::Grid::new(id).num_columns(4).spacing([28.0, 6.0]).striped(true).min_col_width(60.0).show(ui, |ui| {
-        for h in ["Payee", "Billed", &format!("{year}")] {
-            ui.label(RichText::new(h).strong().color(Color32::from_gray(70)));
+        for (c, h) in ["Payee", "Billed", &format!("{year}")].into_iter().enumerate() {
+            if sort_heading(ui, h, c, sort) {
+                *act = Some(SubsAct::PayeeSort(c));
+            }
         }
         ui.label("");
         ui.end_row();
         for s in list {
-            ui.label(&s.name);
+            let on = picked == Some(s.key.as_str());
+            let mut name = RichText::new(&s.name).color(ACCENT);
+            if on {
+                name = name.strong();
+            }
+            let r = ui.add(egui::Label::new(name).selectable(false).sense(Sense::click()));
+            let hovered = r.hovered();
+            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show its transactions");
+            if hovered {
+                ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, ACCENT));
+            }
+            if r.clicked() {
+                *act = Some(SubsAct::Reveal(s.key.clone()));
+            }
             ui.label(RichText::new(s.cadence.label()).color(MUTED));
             ui.label(money(s.total));
             if ui.small_button("Count it").on_hover_text(tip).clicked() {

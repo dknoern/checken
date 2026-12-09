@@ -401,7 +401,16 @@ impl App {
         // Opened from Home (a transaction, category or payee): a way back, above the title.
         // Opened from a report (Show in Register, a Details line): back to that report.
         if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
-            if let Some(name) = self.back_report.clone() {
+            if let Some((acct, scope)) = self.back_subs {
+                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Subscriptions").size(14.0).color(ACCENT)).frame(false));
+                if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Subscriptions tab, as you left it").clicked() {
+                    match scope {
+                        Some(s) => self.open_scope(s),
+                        None => self.open_register(acct),
+                    }
+                    self.reg_tab = RegTab::Subscriptions;
+                }
+            } else if let Some(name) = self.back_report.clone() {
                 let back = ui.add(egui::Button::new(RichText::new(format!("‹  Back to {name}")).size(14.0).color(ACCENT)).frame(false));
                 if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the report").clicked() {
                     self.go(View::Reports);

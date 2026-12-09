@@ -126,6 +126,9 @@ struct App {
     /// With back_home: the register was opened from a report (its name), so
     /// the link reads "Back to <report>" and returns to it instead.
     back_report: Option<String>,
+    /// With back_home: a transaction opened from the Subscriptions tab, and the
+    /// accounts that tab showed (an account, or a heading), to go back to.
+    back_subs: Option<(Option<u32>, Option<Scope>)>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -258,6 +261,7 @@ impl App {
             },
             back_home: None,
             back_report: None,
+            back_subs: None,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -379,6 +383,8 @@ impl App {
             self.confirm_delete = false;
             self.back_home = None;
             self.back_report = None;
+        self.back_subs = None;
+            self.back_subs = None;
         }
     }
 
@@ -387,6 +393,7 @@ impl App {
         self.view = View::Register;
         self.back_home = None;
         self.back_report = None;
+        self.back_subs = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -403,6 +410,7 @@ impl App {
         self.view = View::Register;
         self.back_home = None;
         self.back_report = None;
+        self.back_subs = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);

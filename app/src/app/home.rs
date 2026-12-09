@@ -357,6 +357,7 @@ impl App {
         self.search = payee.unwrap_or_default();
         self.back_home = Some(None);
         self.back_report = None;
+        self.back_subs = None;
     }
 
     /// Opens a transaction picked on the dashboard in its account's register,
@@ -379,6 +380,8 @@ impl App {
         self.selected_acct = Some(account);
         self.home.picked = Some(id);
         self.back_home = Some(Some(account));
+        self.back_report = None;
+        self.back_subs = None;
     }
 
     /// The "Back to Home" link: the dashboard again, the transaction that was
