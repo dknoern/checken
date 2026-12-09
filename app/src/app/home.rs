@@ -106,6 +106,12 @@ pub struct HomeState {
     pub budget_period: Period,
     /// The Uncategorized Transactions card's dates (Last 90 Days to start).
     pub uncat_dates: register::DateFilter,
+    /// Opens one Income & Expense figure's breakdown at start (0 income,
+    /// 1 expense, 2 net; CHECKEN_HOME_IE_DETAIL=income|expense|net, for checks).
+    pub ie_detail_once: Option<usize>,
+    /// Likewise for Net Worth's figures (0 net worth, 1 assets, 2 liabilities;
+    /// CHECKEN_HOME_NW_DETAIL=networth|assets|liabilities, for checks).
+    pub nw_detail_once: Option<usize>,
     /// Account Balances' sort: None keeps the sidebar's order (by type, then
     /// name); else the column and whether it runs descending.
     pub bal_sort: Option<(BalSort, bool)>,
@@ -159,6 +165,18 @@ impl Default for HomeState {
             // CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>, CHECKEN_HOME_UNCAT=<as CHECKEN_DATES> (for checks).
             budget_period: std::env::var("CHECKEN_HOME_BUDGET").ok().and_then(|v| Period::parse(&v)).unwrap_or(Period::ThisMonth),
             uncat_dates: std::env::var("CHECKEN_HOME_UNCAT").ok().and_then(|v| register::DateFilter::parse(&v)).unwrap_or(register::DateFilter::Last90),
+            ie_detail_once: match std::env::var("CHECKEN_HOME_IE_DETAIL").as_deref() {
+                Ok("income") => Some(0),
+                Ok("expense") => Some(1),
+                Ok("net") => Some(2),
+                _ => None,
+            },
+            nw_detail_once: match std::env::var("CHECKEN_HOME_NW_DETAIL").as_deref() {
+                Ok("networth") => Some(0),
+                Ok("assets") => Some(1),
+                Ok("liabilities") => Some(2),
+                _ => None,
+            },
             // CHECKEN_HOME_BAL_SORT=<name|balance>[-up|-down] sorts Account Balances for checks.
             bal_sort: std::env::var("CHECKEN_HOME_BAL_SORT").ok().and_then(|v| {
                 let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
@@ -427,9 +445,16 @@ impl App {
         let (plan_in, plan_out) = (plan(CatKind::Income), plan(CatKind::Expense));
         let mut b = child(ui, body, "budget_body", Layout::top_down(Align::Min));
         b.add_space(4.0);
-        budget_bar(&mut b, "Budgeted Income", plan_in, income, GREEN_BAR, true);
+        // The actual part of each bar opens those transactions (Income or
+        // Spending tab over these months), with "‹ Back to Home".
+        let when = months(m0, m1);
+        if budget_bar(&mut b, "Budgeted Income", plan_in, income, GREEN_BAR, true, &format!("Show the income for {when}")) {
+            nav = Some(Nav::Month { from: m0, to: m1, income: true });
+        }
         b.add_space(14.0);
-        budget_bar(&mut b, "Budgeted Expenses", plan_out, spent, if spent > plan_out + 0.004 { RED_BAR } else { BLUE_BAR }, false);
+        if budget_bar(&mut b, "Budgeted Expenses", plan_out, spent, if spent > plan_out + 0.004 { RED_BAR } else { BLUE_BAR }, false, &format!("Show the expenses for {when}")) {
+            nav = Some(Nav::Month { from: m0, to: m1, income: false });
+        }
         nav
     }
 
@@ -501,10 +526,58 @@ impl App {
         let net = ti - te;
         let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - foot_h), body.max);
         let third = foot.width() / 3.0;
+        // Each figure (label and number) opens what makes it up: income or
+        // expenses by category, or the net month by month, with a way on to
+        // the transactions themselves.
+        let detail = self.ie_breakdown(from, to, &data);
+        // The check hook keeps its figure open every frame, so a stray pointer
+        // during a screenshot run can't close it.
+        let open_now = self.home.ie_detail_once;
+        for (k, hit) in [
+            Rect::from_min_max(pos2(foot.left() - 6.0, foot.top() - 4.0), pos2(foot.left() + third - 4.0, foot.bottom() + 4.0)),
+            Rect::from_min_max(pos2(foot.left() + third - 2.0, foot.top() - 4.0), pos2(foot.right() - third + 2.0, foot.bottom() + 4.0)),
+            Rect::from_min_max(pos2(foot.right() - third + 4.0, foot.top() - 4.0), pos2(foot.right() + 6.0, foot.bottom() + 4.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let resp = ui.interact(hit, ui.scope_id().with(("ie_figure", k)), Sense::click());
+            let popup_id = ui.scope_id().with(("ie_figure_popup", k));
+            if open_now == Some(k) {
+                egui::Popup::open_id(ui.ctx(), popup_id);
+            }
+            let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+            if resp.hovered() || open {
+                p.rect_filled(hit, 4.0, HOVER);
+            }
+            let what = ["income", "expenses", "net income"][k];
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("See what makes up the {what}"));
+            egui::Popup::from_toggle_button_response(&resp)
+                .id(popup_id)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .width(300.0)
+                .show(|ui| {
+                    if let Some(n) = ie_breakdown_ui(ui, k, &detail) {
+                        nav = Some(n);
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    }
+                });
+        }
         footer_figure(&p, foot.left(), foot, "Total Income", &money_whole(ti), Color32::from_gray(25), Some(INCOME_BAR), false);
         footer_figure(&p, foot.left() + third, foot, "Total Expense", &money_whole(-te), Color32::from_gray(25), Some(EXPENSE_BAR), false);
         footer_figure(&p, foot.right(), foot, "Net Income", &money_whole(net), if net < 0.0 { RED } else { GREEN }, None, true);
         nav
+    }
+
+    /// What makes up Income & Expense's totals over its dates: income and
+    /// expenses by top category (largest first) and each month's figures.
+    fn ie_breakdown(&self, from: NaiveDate, to: NaiveDate, months: &[(NaiveDate, f64, f64)]) -> IeBreakdown {
+        let tops = reports::top_totals(&self.ledger.actuals(from, to));
+        let mut income: Vec<(String, f64)> = tops.iter().filter(|(c, v)| self.is_income_cat(c) && v.abs() > 0.004).map(|(c, v)| (c.clone(), *v)).collect();
+        let mut expense: Vec<(String, f64)> = tops.iter().filter(|(c, v)| !self.is_income_cat(c) && v.abs() > 0.004).map(|(c, v)| (c.clone(), *v)).collect();
+        income.sort_by(|a, b| b.1.total_cmp(&a.1));
+        expense.sort_by(|a, b| b.1.total_cmp(&a.1));
+        IeBreakdown { from, to, income, expense, months: months.to_vec() }
     }
 
     fn net_worth_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
@@ -588,10 +661,53 @@ impl App {
         let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - foot_h), body.max);
         let third = foot.width() / 3.0;
         let nw_label = if foot.width() >= 360.0 && end == t { "Net Worth (Today)" } else { "Net Worth" };
+        // Each figure (label and number) opens what makes it up: the accounts
+        // on each side, or net worth month end by month end.
+        let mut nav = None;
+        let mut accounts: Vec<(u32, String, &'static str, f64)> = self
+            .ledger
+            .accounts
+            .iter()
+            .map(|acct| (acct.id, acct.name.clone(), acct.kind.label(), self.ledger.balance_at(acct.id, Some(end))))
+            .filter(|x| x.3.abs() > 0.004)
+            .collect();
+        accounts.sort_by(|x, y| y.3.abs().total_cmp(&x.3.abs()));
+        let detail = NwBreakdown { start: dates[0], end, accounts, points: dates.iter().copied().zip(pts.iter().copied()).collect() };
+        let open_now = self.home.nw_detail_once;
+        let split1 = foot.left() + third * 1.15;
+        for (k, hit) in [
+            Rect::from_min_max(pos2(foot.left() - 6.0, foot.top() - 4.0), pos2(split1 - 6.0, foot.bottom() + 4.0)),
+            Rect::from_min_max(pos2(split1 - 4.0, foot.top() - 4.0), pos2(foot.right() - third + 2.0, foot.bottom() + 4.0)),
+            Rect::from_min_max(pos2(foot.right() - third + 4.0, foot.top() - 4.0), pos2(foot.right() + 6.0, foot.bottom() + 4.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let resp = ui.interact(hit, ui.scope_id().with(("nw_figure", k)), Sense::click());
+            let popup_id = ui.scope_id().with(("nw_figure_popup", k));
+            if open_now == Some(k) {
+                egui::Popup::open_id(ui.ctx(), popup_id);
+            }
+            if resp.hovered() || egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                p.rect_filled(hit, 4.0, HOVER);
+            }
+            let what = ["net worth", "assets", "liabilities"][k];
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("See what makes up the {what}"));
+            egui::Popup::from_toggle_button_response(&resp)
+                .id(popup_id)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .width(330.0)
+                .show(|ui| {
+                    if let Some(n) = nw_breakdown_ui(ui, k, &detail) {
+                        nav = Some(n);
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    }
+                });
+        }
         footer_figure(&p, foot.left(), foot, nw_label, &money_whole(a + l), amount_color(a + l), Some(Color32::from_gray(70)), false);
-        footer_figure(&p, foot.left() + third * 1.15, foot, "Assets", &money_whole(a), Color32::from_gray(25), Some(ASSET_LINE), false);
+        footer_figure(&p, split1, foot, "Assets", &money_whole(a), Color32::from_gray(25), Some(ASSET_LINE), false);
         footer_figure(&p, foot.right(), foot, "Liabilities", &money_whole(l), amount_color(l), Some(LIAB_LINE), true);
-        None
+        nav
     }
 
     fn spending_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
@@ -1154,6 +1270,198 @@ fn card_shell(ui: &egui::Ui, rect: Rect, title: &str, subtitle: &str) -> (Rect, 
     (controls, body)
 }
 
+/// Income & Expense's figures broken down (see App::ie_breakdown).
+struct IeBreakdown {
+    from: NaiveDate,
+    to: NaiveDate,
+    income: Vec<(String, f64)>,
+    expense: Vec<(String, f64)>,
+    months: Vec<(NaiveDate, f64, f64)>,
+}
+
+/// The popup under an Income & Expense figure (0 Total Income, 1 Total
+/// Expense, 2 Net Income). Returns where its Show buttons lead.
+fn ie_breakdown_ui(ui: &mut egui::Ui, which: usize, d: &IeBreakdown) -> Option<Nav> {
+    let mut nav = None;
+    let range = format!("{} – {}", fmt_date(d.from), fmt_date(d.to));
+    let title = ["Total Income", "Total Expense", "Net Income"][which];
+    ui.label(semibold(title).size(15.0).color(NAVY));
+    ui.label(RichText::new(range).size(12.5).color(MUTED));
+    ui.add_space(4.0);
+    let line = |ui: &mut egui::Ui, name: &str, v: f64, bold: bool, color: Color32| {
+        ui.horizontal(|ui| {
+            let t = RichText::new(name).size(13.5);
+            ui.label(if bold { t.strong() } else { t });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let t = RichText::new(money(v)).size(13.5).color(color);
+                ui.label(if bold { t.strong() } else { t });
+            });
+        });
+    };
+    match which {
+        0 | 1 => {
+            let rows = if which == 0 { &d.income } else { &d.expense };
+            let total: f64 = rows.iter().map(|r| r.1).sum();
+            if rows.is_empty() {
+                ui.label(RichText::new(if which == 0 { "No income in these dates." } else { "No expenses in these dates." }).color(MUTED));
+            }
+            egui::ScrollArea::vertical().id_salt(("ie_rows", which)).max_height(260.0).show(ui, |ui| {
+                for (name, v) in rows {
+                    let name = if name.is_empty() { "Uncategorized" } else { name.as_str() };
+                    let share = if total.abs() > 0.004 { v / total * 100.0 } else { f64::NAN };
+                    let pct = if share.is_nan() {
+                        String::new()
+                    } else if share.abs() < 0.5 && v.abs() > 0.004 {
+                        "  <1%".to_string()
+                    } else {
+                        format!("  {share:.0}%")
+                    };
+                    line(ui, &format!("{name}{pct}"), *v, false, Color32::from_gray(30));
+                }
+            });
+            ui.separator();
+            line(ui, "Total", total, true, Color32::from_gray(20));
+            ui.add_space(4.0);
+            let label = if which == 0 { "Show Income Transactions" } else { "Show Expense Transactions" };
+            if ui.button(label).clicked() {
+                nav = Some(Nav::Month { from: d.from, to: d.to, income: which == 0 });
+            }
+        }
+        _ => {
+            egui::Grid::new("ie_net_grid").num_columns(4).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
+                for h in ["Month", "Income", "Expense", "Net"] {
+                    ui.label(RichText::new(h).size(12.5).strong().color(Color32::from_gray(80)));
+                }
+                ui.end_row();
+                let (mut ti, mut te) = (0.0, 0.0);
+                for (m, i, e) in &d.months {
+                    ti += i;
+                    te += e;
+                    ui.label(RichText::new(m.format("%b %Y").to_string()).size(13.0));
+                    ui.label(RichText::new(money(*i)).size(13.0));
+                    ui.label(RichText::new(money(-*e)).size(13.0));
+                    ui.label(RichText::new(money(i - e)).size(13.0).color(if i - e < 0.0 { RED } else { GREEN }));
+                    ui.end_row();
+                }
+                ui.label(RichText::new("Total").size(13.0).strong());
+                ui.label(RichText::new(money(ti)).size(13.0).strong());
+                ui.label(RichText::new(money(-te)).size(13.0).strong());
+                ui.label(RichText::new(money(ti - te)).size(13.0).strong().color(if ti - te < 0.0 { RED } else { GREEN }));
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Net income is income minus expenses; transfers between your accounts aren't counted.").size(12.0).color(MUTED));
+            ui.horizontal(|ui| {
+                if ui.button("Show Income").clicked() {
+                    nav = Some(Nav::Month { from: d.from, to: d.to, income: true });
+                }
+                if ui.button("Show Expenses").clicked() {
+                    nav = Some(Nav::Month { from: d.from, to: d.to, income: false });
+                }
+            });
+        }
+    }
+    nav
+}
+
+/// Net Worth's figures broken down: each account's balance on the last date
+/// (above zero an asset, below a liability, as the chart counts them) and
+/// the chart's points (date, assets, liabilities).
+struct NwBreakdown {
+    start: NaiveDate,
+    end: NaiveDate,
+    accounts: Vec<(u32, String, &'static str, f64)>,
+    points: Vec<(NaiveDate, (f64, f64))>,
+}
+
+/// The popup under a Net Worth figure (0 Net Worth, 1 Assets, 2
+/// Liabilities). Returns the account whose register to open.
+fn nw_breakdown_ui(ui: &mut egui::Ui, which: usize, d: &NwBreakdown) -> Option<Nav> {
+    let mut nav = None;
+    let title = ["Net Worth", "Assets", "Liabilities"][which];
+    ui.label(semibold(title).size(15.0).color(NAVY));
+    ui.label(RichText::new(format!("As of {}", fmt_date(d.end))).size(12.5).color(MUTED));
+    ui.add_space(4.0);
+    let line = |ui: &mut egui::Ui, name: &str, v: f64, bold: bool, color: Color32| {
+        ui.horizontal(|ui| {
+            let t = RichText::new(name).size(13.5);
+            ui.label(if bold { t.strong() } else { t });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let t = RichText::new(money(v)).size(13.5).color(color);
+                ui.label(if bold { t.strong() } else { t });
+            });
+        });
+    };
+    let (a0, l0) = d.points.first().map_or((0.0, 0.0), |x| x.1);
+    let (a1, l1) = d.points.last().map_or((0.0, 0.0), |x| x.1);
+    let change = |ui: &mut egui::Ui, before: f64, now: f64| {
+        let ch = now - before;
+        let sign = if ch > 0.004 { "+" } else { "" };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Change since {}", fmt_date(d.start))).size(12.5).color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{sign}{}", money(ch))).size(12.5).color(if ch < -0.004 { RED } else if ch > 0.004 { GREEN } else { MUTED }));
+            });
+        });
+    };
+    match which {
+        1 | 2 => {
+            let rows: Vec<_> = d.accounts.iter().filter(|x| if which == 1 { x.3 > 0.0 } else { x.3 < 0.0 }).collect();
+            let total: f64 = rows.iter().map(|x| x.3).sum();
+            if rows.is_empty() {
+                ui.label(RichText::new(if which == 1 { "No account has money in it." } else { "No account is owing anything." }).color(MUTED));
+            }
+            egui::ScrollArea::vertical().id_salt(("nw_rows", which)).max_height(260.0).show(ui, |ui| {
+                for (id, name, kind, v) in rows {
+                    let share = if total.abs() > 0.004 { v / total * 100.0 } else { 0.0 };
+                    let pct = if share < 0.5 { "<1%".to_string() } else { format!("{share:.0}%") };
+                    ui.horizontal(|ui| {
+                        let r = ui.link(RichText::new(name).size(13.5)).on_hover_text("Open its register");
+                        if r.clicked() {
+                            nav = Some(Nav::Account(*id));
+                        }
+                        ui.label(RichText::new(format!("{kind} · {pct}")).size(12.0).color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(money(*v)).size(13.5).color(amount_color(*v)));
+                        });
+                    });
+                }
+            });
+            ui.separator();
+            line(ui, "Total", total, true, amount_color(total));
+            if which == 1 { change(ui, a0, a1) } else { change(ui, l0, l1) }
+            ui.add_space(2.0);
+            ui.label(RichText::new("Click an account to see its transactions.").size(12.0).color(MUTED));
+        }
+        _ => {
+            line(ui, "Assets", a1, false, Color32::from_gray(30));
+            line(ui, "Liabilities", l1, false, amount_color(l1));
+            ui.separator();
+            line(ui, "Net Worth", a1 + l1, true, amount_color(a1 + l1));
+            change(ui, a0 + l0, a1 + l1);
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().id_salt("nw_months").max_height(170.0).show(ui, |ui| {
+                egui::Grid::new("nw_month_grid").num_columns(4).spacing([14.0, 4.0]).striped(true).show(ui, |ui| {
+                    for h in ["Month End", "Assets", "Liabilities", "Net Worth"] {
+                        ui.label(RichText::new(h).size(12.5).strong().color(Color32::from_gray(80)));
+                    }
+                    ui.end_row();
+                    for (day, (a, l)) in d.points.iter().rev() {
+                        ui.label(RichText::new(fmt_date(*day)).size(13.0));
+                        ui.label(RichText::new(money(*a)).size(13.0));
+                        ui.label(RichText::new(money(*l)).size(13.0).color(amount_color(*l)));
+                        ui.label(RichText::new(money(a + l)).size(13.0).color(amount_color(a + l)));
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Accounts with money in them count as assets; accounts that owe count as liabilities. Open Assets or Liabilities to see each account.").size(12.0).color(MUTED));
+        }
+    }
+    nav
+}
+
 /// A card's dates pull-down of register date choices (as Recent Transactions
 /// has) on its subtitle line; with Custom Dates, From/To calendars take the
 /// top of the body, which shrinks to make room. `shown` is the range now
@@ -1248,28 +1556,41 @@ fn child(ui: &mut egui::Ui, rect: Rect, salt: &str, layout: Layout) -> egui::Ui 
 }
 
 /// One line of the Budget card: label and budget, a bar showing the actual
-/// amount, and the difference under it.
-fn budget_bar(ui: &mut egui::Ui, label: &str, budget: f64, actual: f64, color: Color32, income: bool) {
+/// amount, and the difference under it. The actual part of the bar (with its
+/// amount) takes a click; returns whether it was clicked. `tip` is its tooltip.
+fn budget_bar(ui: &mut egui::Ui, label: &str, budget: f64, actual: f64, color: Color32, income: bool, tip: &str) -> bool {
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let p = ui.painter();
     p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(16.0), Color32::from_gray(25));
     p.text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, money(budget), semibold_font(16.0), Color32::from_gray(25));
     let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(bar, 6.0, Color32::from_gray(234));
     let frac = if budget > 0.0 { (actual / budget).clamp(0.0, 1.0) } else if actual > 0.0 { 1.0 } else { 0.0 };
     let mut fill = bar;
     fill.set_width(bar.width() * frac as f32);
-    if fill.width() > 1.0 {
-        p.rect_filled(fill, 6.0, color);
-    }
     let txt = money(actual);
-    let tw = p.layout_no_wrap(txt.clone(), semibold_font(14.5), Color32::WHITE).size().x;
-    if fill.width() > tw + 20.0 {
+    let tw = ui.painter().layout_no_wrap(txt.clone(), semibold_font(14.5), Color32::WHITE).size().x;
+    let inside = fill.width() > tw + 20.0;
+    // The click area: the coloured part, and the amount beside it when it
+    // doesn't fit inside.
+    let hit = if inside { fill } else { Rect::from_min_max(bar.min, pos2(fill.right().max(bar.left()) + tw + 16.0, bar.bottom())) };
+    let resp = ui.interact(hit, ui.scope_id().with(("budget_actual", label)), Sense::click());
+    let hovered = resp.hovered();
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let p = ui.painter();
+    p.rect_filled(bar, 6.0, Color32::from_gray(234));
+    if fill.width() > 1.0 {
+        // A little darker under the pointer.
+        let c = if hovered { Color32::from_rgb((color.r() as f32 * 0.85) as u8, (color.g() as f32 * 0.85) as u8, (color.b() as f32 * 0.85) as u8) } else { color };
+        p.rect_filled(fill, 6.0, c);
+    }
+    if inside {
         p.text(pos2(fill.right() - 10.0, bar.center().y), Align2::RIGHT_CENTER, txt, semibold_font(14.5), Color32::WHITE);
     } else {
-        p.text(pos2(fill.right().max(bar.left()) + 8.0, bar.center().y), Align2::LEFT_CENTER, txt, semibold_font(14.5), Color32::from_gray(60));
+        let t = p.text(pos2(fill.right().max(bar.left()) + 8.0, bar.center().y), Align2::LEFT_CENTER, txt, semibold_font(14.5), if hovered { ACCENT } else { Color32::from_gray(60) });
+        if hovered {
+            p.hline(t.x_range(), t.bottom() - 1.0, Stroke::new(1.0, ACCENT));
+        }
     }
     let diff = actual - budget;
     let (word, val, col) = if income {
@@ -1283,6 +1604,7 @@ fn budget_bar(ui: &mut egui::Ui, label: &str, budget: f64, actual: f64, color: C
     let p = ui.painter();
     let vg = p.text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, money(val), semibold_font(14.5), col);
     p.text(pos2(vg.left(), r.center().y), Align2::RIGHT_CENTER, word, FontId::proportional(14.5), if col == RED { RED } else { MUTED });
+    resp.clicked()
 }
 
 /// A labelled figure in a chart card's footer, with an optional coloured

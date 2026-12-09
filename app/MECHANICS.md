@@ -491,6 +491,26 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   month column (label included) takes the click; under the pointer it gets a light band, a hand
   and a tip ("November 2026: $2,650.98 expenses"). The "‹ Back to Home" link returns to the
   dashboard. Check hook: CHECKEN_HOME_DRILL=month:<YYYY-MM>:income|expenses.
+- Income & Expense figures: clicking Total Income, Total Expense or Net Income (its label, number or
+  the space around them, which gets a light band and a tip under the pointer) opens a breakdown
+  under it for the card's dates; a second click or a click outside closes it.
+  - Total Income / Total Expense: each top-level category (sub-categories rolled up, blank as
+    "Uncategorized"), largest first, with its share of the total (under 1% shows "<1%") and amount,
+    then the Total, then "Show Income Transactions" / "Show Expense Transactions", which opens All
+    Transactions on the Income / Spending tab with Custom Dates = the card's dates and "‹ Back to Home".
+  - Net Income: a Month / Income / Expense / Net table, one row per month in the dates (net green
+    when positive, red when negative), a Total row, a note that transfers between accounts aren't
+    counted, and "Show Income" / "Show Expenses" buttons that open the register the same way.
+  Check hook: CHECKEN_HOME_IE_DETAIL=income|expense|net (keeps that figure's breakdown open).
+- Net Worth figures: clicking Net Worth, Assets or Liabilities (label, number or the space around
+  them) opens a breakdown the same way, as of the card's last date (its end, never past today).
+  - Assets / Liabilities: each account whose balance on that date is above zero (assets) or below
+    zero (liabilities), largest first, with its type, share of the side's total (under 1% shows
+    "<1%") and balance; then the Total and its change since the card's first date. Clicking an
+    account's name opens its register with "‹ Back to Home".
+  - Net Worth: Assets, Liabilities and Net Worth, the change since the first date, then a Month End
+    / Assets / Liabilities / Net Worth table, newest first, one row per point on the chart.
+  Check hook: CHECKEN_HOME_NW_DETAIL=networth|assets|liabilities (keeps that figure's breakdown open).
 - Top Spending Payees' dates: a pull-down on its subtitle line (after "$shown of $total"), with the
   same choices as Spending by Category: This Year, This Month, Last Month, Quarter to Date (the
   default, each time Checken opens), Last 30 Days, Last 90 Days, All Dates, then Custom Dates…, whose
@@ -511,6 +531,12 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   "View Budget" moved up to the title line; it opens the Budgets page at the last month shown (never
   past this month) with a "‹ Back to Home" link above its title. Check hooks:
   CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>; CHECKEN_HOME_DRILL=budget:now.
+- Budget bars: the actual part of each bar (the green income fill, the blue, or red when over,
+  expenses fill, plus its amount when that sits beside the fill) takes a click. Under the pointer the
+  fill darkens (an amount beside it turns blue and underlined), with a hand and a tip ("Show the
+  income for Dec 2026"). Income opens All Transactions on the Income tab, expenses on the Spending
+  tab, with Custom Dates = the card's dates, All Accounts, All Categories, Any Status, and the
+  "‹ Back to Home" link back to the dashboard.
 - Uncategorized Transactions' dates: a pull-down on its subtitle line (after "n Transactions") with
   the Spending by Category choices; Last 90 Days (the last 90 days to today) to start. Check hook:
   CHECKEN_HOME_UNCAT=<as CHECKEN_DATES>.

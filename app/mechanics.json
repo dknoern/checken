@@ -369,6 +369,30 @@
       "source": "src/app/home.rs income_expense_card, Nav::Month"
     },
     {
+      "name": "Home Income & Expense figure click",
+      "group": "home",
+      "value": "Breakdown pop-up: income or expenses by top-level category with share and total, or Net month by month; buttons open All Transactions with Back to Home",
+      "source": "src/app/home.rs income_expense_card, ie_breakdown_ui"
+    },
+    {
+      "name": "Home Net Worth figure click",
+      "group": "home",
+      "value": "Breakdown pop-up as of the card's last date: accounts on each side (asset if balance > 0, liability if < 0) with share, total and change; Net Worth adds a month-end table; account names open their register with Back to Home",
+      "source": "src/app/home.rs net_worth_card, nw_breakdown_ui"
+    },
+    {
+      "name": "Home Budget bar click",
+      "group": "home",
+      "value": "Actual part of Budgeted Income / Budgeted Expenses opens All Transactions on the Income / Spending tab over the card's dates, with Back to Home",
+      "source": "src/app/home.rs budget_card, budget_bar"
+    },
+    {
+      "name": "Home Income & Expense breakdown smallest share shown",
+      "group": "home",
+      "value": "<1%",
+      "source": "src/app/home.rs ie_breakdown_ui"
+    },
+    {
       "name": "Home Top Spending Payees default dates",
       "group": "home",
       "value": "Quarter to Date",
