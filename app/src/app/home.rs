@@ -1639,7 +1639,7 @@ fn date_pill(p: &egui::Painter, left_center: Pos2, text: &str) {
 }
 
 /// Text cut short with "…" to fit `width`.
-fn truncated(p: &egui::Painter, left_center: Pos2, width: f32, text: &str, font: FontId, color: Color32, _right: bool) {
+pub(super) fn truncated(p: &egui::Painter, left_center: Pos2, width: f32, text: &str, font: FontId, color: Color32, _right: bool) {
     if width < 8.0 {
         return;
     }

@@ -3,7 +3,7 @@
 
 use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,6 +240,29 @@ pub struct Ledger {
     /// keys stay on the server; the Bank Sync key here is left out of backups.
     #[serde(default)]
     pub plaid: crate::plaid::PlaidData,
+    /// The person's corrections to the Subscriptions summary.
+    #[serde(default)]
+    pub subscriptions: SubsPrefs,
+}
+
+/// Corrections to the Subscriptions summary (register, Subscriptions tab):
+/// services counted or left out by hand, names given to them, and merchant
+/// descriptions moved from one service to another.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SubsPrefs {
+    /// Services counted even though they weren't found on their own.
+    #[serde(default)]
+    pub include: BTreeSet<String>,
+    /// Services left out of the summary.
+    #[serde(default)]
+    pub exclude: BTreeSet<String>,
+    /// Service -> the name the person gave it.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// A merchant description (squashed: lower-case letters and digits) ->
+    /// the service it belongs to, where the person moved it.
+    #[serde(default)]
+    pub moves: BTreeMap<String, String>,
 }
 
 /// A row of an account register: the transaction, its signed amount in this
@@ -1103,8 +1126,15 @@ impl Ledger {
             add(&mut l, 3, day(m, 11), "Starlight Cinema", "Entertainment", -rnd(24.0, 42.0), None);
             add(&mut l, 3, day(m, 18), "Online Marketplace", "Shopping", -rnd(25.0, 140.0), None);
             add(&mut l, 3, day(m, 25), "Streamly", "Entertainment", -15.99, None);
+            // A few more subscriptions, one billed under two descriptions.
+            add(&mut l, 3, day(m, 8), "TuneWave Music", "Entertainment", -10.99, None);
+            let news = if k == 2 { "DAILYLEDGER.COM*SUB" } else { "Daily Ledger Digital" };
+            add(&mut l, 1, day(m, 3), news, "Entertainment", -4.00, None);
             add(&mut l, 1, day(m, 14), "Neighborhood Pharmacy", "Health", -rnd(12.0, 45.0), None);
         }
+        // A yearly backup plan, and a partial refund from Streamly.
+        add(&mut l, 3, day(start + Months::new(1), 17), "CloudVault Backup", "Shopping", -99.00, None);
+        add(&mut l, 3, day(start + Months::new(2), 27), "Streamly", "Entertainment", 5.00, None);
         let plan: [(&str, f64); 15] = [
             ("Salary", 4370.80),
             ("Interest", 8.00),

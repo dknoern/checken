@@ -10,6 +10,8 @@ pub enum RegTab {
     Transactions,
     Spending,
     Income,
+    /// Recurring subscriptions by service for a year (see subs.rs).
+    Subscriptions,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -234,7 +236,7 @@ impl CatCol {
 impl App {
     /// Every register line in date order with running balances. With all
     /// accounts shown, both sides of a transfer appear.
-    fn all_rows(&self) -> Vec<Row> {
+    pub(super) fn all_rows(&self) -> Vec<Row> {
         if let Some(a) = self.acct_filter {
             return self
                 .ledger
@@ -282,7 +284,7 @@ impl App {
     /// A name only the chart uses (a transfer, say) counts as offered.
     fn tab_offers(&self, name: &str) -> bool {
         match (self.reg_tab, self.ledger.category_kind(name)) {
-            (RegTab::Transactions, _) | (_, None) => true,
+            (RegTab::Transactions | RegTab::Subscriptions, _) | (_, None) => true,
             (RegTab::Income, Some(k)) => k == CatKind::Income,
             (RegTab::Spending, Some(k)) => k != CatKind::Income,
         }
@@ -311,7 +313,7 @@ impl App {
         rows.retain(|r| {
             let t = &self.ledger.transactions[r.txn];
             let tab_ok = match self.reg_tab {
-                RegTab::Transactions => true,
+                RegTab::Transactions | RegTab::Subscriptions => true,
                 RegTab::Spending => self.is_spending(t),
                 RegTab::Income => self.is_income(t),
             };
@@ -420,7 +422,7 @@ impl App {
         let mut clear = false;
         band(ui, |ui| {
             ui.horizontal(|ui| {
-                for (tab, label) in [(RegTab::Transactions, "Transactions"), (RegTab::Spending, "Spending"), (RegTab::Income, "Income")] {
+                for (tab, label) in [(RegTab::Transactions, "Transactions"), (RegTab::Spending, "Spending"), (RegTab::Income, "Income"), (RegTab::Subscriptions, "Subscriptions")] {
                     if tab_pill(ui, label, self.reg_tab == tab).clicked() && self.reg_tab != tab {
                         self.reg_tab = tab;
                         // Keep the chosen category when the new tab still offers it.
@@ -430,11 +432,17 @@ impl App {
                     }
                 }
                 right_or_after(ui, 320.0, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("🔍 Search All Visible Columns").desired_width(320.0));
+                    let hint = if self.reg_tab == RegTab::Subscriptions { "🔍 Search Services" } else { "🔍 Search All Visible Columns" };
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(320.0));
                 });
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                // Subscriptions: a year and the accounts, nothing else.
+                if self.reg_tab == RegTab::Subscriptions {
+                    self.subscription_filters(ui);
+                    return;
+                }
                 let span = self.ledger.date_span();
                 let custom = matches!(self.date_filter, DateFilter::Custom(..));
                 egui::ComboBox::from_id_salt("date_filter").width(if custom { 130.0 } else { 170.0 }).selected_text(self.date_filter.label()).show_ui(ui, |ui| {
@@ -461,50 +469,7 @@ impl App {
                 {
                     self.date_filter = DateFilter::Custom(a, b);
                 }
-                let acct_label = match (self.acct_filter, self.scope) {
-                    (Some(id), _) => self.ledger.account_name(id),
-                    (None, Some(s)) => format!("All {} Accounts", s.title()),
-                    (None, None) => "All Accounts".into(),
-                };
-                let mut pick: Option<Option<u32>> = None;
-                let mut pick_scope: Option<Scope> = None;
-                egui::ComboBox::from_id_salt("acct_filter").width(if custom { 150.0 } else { 200.0 }).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
-                    if ui.selectable_label(self.acct_filter.is_none() && self.scope.is_none(), "All Accounts").clicked() {
-                        pick = Some(None);
-                    }
-                    // Each heading, then its kinds, then their accounts, as in the sidebar.
-                    for group in LIST_GROUPS {
-                        if !self.ledger.accounts.iter().any(|a| !a.closed && a.kind.list_group() == group) {
-                            continue;
-                        }
-                        ui.separator();
-                        let s = Scope::Group(group);
-                        if ui.selectable_label(self.acct_filter.is_none() && self.scope == Some(s), format!("All {group} Accounts")).clicked() {
-                            pick_scope = Some(s);
-                        }
-                        for kind in AccountKind::LIST_ORDER.iter().copied().filter(|k| k.list_group() == group) {
-                            let accts = self.list_accounts(kind);
-                            if accts.is_empty() {
-                                continue;
-                            }
-                            let s = Scope::Kind(kind);
-                            if ui.selectable_label(self.acct_filter.is_none() && self.scope == Some(s), format!("  All {} Accounts", kind.label())).clicked() {
-                                pick_scope = Some(s);
-                            }
-                            for a in accts {
-                                if ui.selectable_label(self.acct_filter == Some(a.id), format!("      {}", a.name)).clicked() {
-                                    pick = Some(Some(a.id));
-                                }
-                            }
-                        }
-                    }
-                });
-                if let Some(p) = pick {
-                    self.open_register(p);
-                }
-                if let Some(s) = pick_scope {
-                    self.open_scope(s);
-                }
+                self.account_picker(ui, if custom { 150.0 } else { 200.0 });
                 // Category, between Accounts and Status, as in Quicken.
                 let cat_label = self.cat_filter.clone().unwrap_or_else(|| "All Categories".into());
                 let mut cat_pick: Option<Option<String>> = None;
@@ -552,6 +517,10 @@ impl App {
             }
         }
 
+        if self.reg_tab == RegTab::Subscriptions {
+            self.subscriptions_tab(ui);
+            return;
+        }
         if self.reg_tab != RegTab::Transactions {
             self.category_chart(ui);
         }
@@ -562,6 +531,56 @@ impl App {
             ui.add_space(4.0);
         }
         self.register_table(ui, &rows);
+    }
+
+    /// The Accounts pull-down of the filter row: All Accounts, each heading,
+    /// each kind and each account, as in the sidebar.
+    pub(super) fn account_picker(&mut self, ui: &mut egui::Ui, width: f32) {
+        let acct_label = match (self.acct_filter, self.scope) {
+            (Some(id), _) => self.ledger.account_name(id),
+            (None, Some(s)) => format!("All {} Accounts", s.title()),
+            (None, None) => "All Accounts".into(),
+        };
+        let mut pick: Option<Option<u32>> = None;
+        let mut pick_scope: Option<Scope> = None;
+        egui::ComboBox::from_id_salt("acct_filter").width(width).height(500.0).selected_text(acct_label).show_ui(ui, |ui| {
+
+            if ui.selectable_label(self.acct_filter.is_none() && self.scope.is_none(), "All Accounts").clicked() {
+                pick = Some(None);
+            }
+            // Each heading, then its kinds, then their accounts, as in the sidebar.
+            for group in LIST_GROUPS {
+                if !self.ledger.accounts.iter().any(|a| !a.closed && a.kind.list_group() == group) {
+                    continue;
+                }
+                ui.separator();
+                let s = Scope::Group(group);
+                if ui.selectable_label(self.acct_filter.is_none() && self.scope == Some(s), format!("All {group} Accounts")).clicked() {
+                    pick_scope = Some(s);
+                }
+                for kind in AccountKind::LIST_ORDER.iter().copied().filter(|k| k.list_group() == group) {
+                    let accts = self.list_accounts(kind);
+                    if accts.is_empty() {
+                        continue;
+                    }
+                    let s = Scope::Kind(kind);
+                    if ui.selectable_label(self.acct_filter.is_none() && self.scope == Some(s), format!("  All {} Accounts", kind.label())).clicked() {
+                        pick_scope = Some(s);
+                    }
+                    for a in accts {
+                        if ui.selectable_label(self.acct_filter == Some(a.id), format!("      {}", a.name)).clicked() {
+                            pick = Some(Some(a.id));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(p) = pick {
+            self.open_register(p);
+        }
+        if let Some(s) = pick_scope {
+            self.open_scope(s);
+        }
     }
 
     fn category_chart(&mut self, ui: &mut egui::Ui) {

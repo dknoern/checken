@@ -451,6 +451,60 @@
       "group": "reports",
       "value": "Back to <report name>",
       "source": "src/app/register.rs back_report"
+    },
+    {
+      "name": "Subscriptions default year",
+      "group": "subscriptions",
+      "value": "This year (year to date, Jan 1 to today)",
+      "source": "src/app/subs.rs year_span, SubsState::default"
+    },
+    {
+      "name": "Subscriptions default ranking",
+      "group": "subscriptions",
+      "value": "Year total, highest first",
+      "source": "src/app/subs.rs SubsState::default"
+    },
+    {
+      "name": "Subscriptions known services",
+      "group": "subscriptions",
+      "value": 48,
+      "source": "src/app/subs.rs KNOWN"
+    },
+    {
+      "name": "Subscriptions short-name match",
+      "group": "subscriptions",
+      "value": "Names under 6 letters match only at the start of a word",
+      "source": "src/app/subs.rs auto_service"
+    },
+    {
+      "name": "Subscriptions same-amount share (subscription-like category)",
+      "group": "subscriptions",
+      "value": 0.5,
+      "source": "src/app/subs.rs subscription_services repeats(0.5)"
+    },
+    {
+      "name": "Subscriptions same-amount share (other categories, 3+ months)",
+      "group": "subscriptions",
+      "value": 0.75,
+      "source": "src/app/subs.rs subscription_services repeats(0.75)"
+    },
+    {
+      "name": "Subscriptions monthly interval (days)",
+      "group": "subscriptions",
+      "value": "25 to 35",
+      "source": "src/app/subs.rs Cadence::of"
+    },
+    {
+      "name": "Subscriptions stopped after (intervals + days)",
+      "group": "subscriptions",
+      "value": "2 intervals + 7 days",
+      "source": "src/app/subs.rs subscription_services"
+    },
+    {
+      "name": "Subscriptions estimate",
+      "group": "subscriptions",
+      "value": "Year so far + remaining charges this year at the latest amount and usual interval",
+      "source": "src/app/subs.rs subscription_services, estimate_note"
     }
   ]
 }

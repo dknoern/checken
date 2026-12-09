@@ -13,6 +13,7 @@ mod library;
 mod print;
 mod register;
 mod settings;
+mod subs;
 mod reports;
 mod updates;
 mod widgets;
@@ -58,6 +59,8 @@ struct App {
     /// With no single account: a heading's accounts ("Savings", "Banking"); None means all.
     scope: Option<Scope>,
     reg_tab: register::RegTab,
+    /// The register's Subscriptions tab: year, ranking, the service picked.
+    subs: subs::SubsState,
     date_filter: register::DateFilter,
     status_filter: register::StatusFilter,
     /// The register column the lines are sorted by, and whether descending.
@@ -197,7 +200,13 @@ impl App {
             view,
             acct_filter,
             scope: None,
-            reg_tab: if env == "spending" { register::RegTab::Spending } else { register::RegTab::Transactions },
+            // POCKET_LEDGER_VIEW=spending|subscriptions opens the register on that tab (for checks).
+            reg_tab: match env.as_str() {
+                "spending" => register::RegTab::Spending,
+                "subscriptions" => register::RegTab::Subscriptions,
+                _ => register::RegTab::Transactions,
+            },
+            subs: subs::SubsState::from_env(),
             // All Dates, as Quicken opens a register, so no filter is on.
             date_filter: register::DateFilter::from_env().unwrap_or(register::DateFilter::All),
             status_filter: register::StatusFilter::Any,

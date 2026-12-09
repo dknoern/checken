@@ -336,6 +336,70 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   A single account's own register doesn't count. Clicking it puts every filter back (a group of
   accounts goes back to All Accounts) and the button disappears.
 
+## Subscriptions summary (register, Subscriptions tab)
+
+- A fourth tab after Transactions, Spending and Income. Its filter row has a Year pull-down
+  (this year, labelled "(this year)", is the default, then each earlier year the chosen accounts
+  have transactions in, newest first) and the same Accounts pull-down as the other tabs (All
+  Accounts, a heading, a kind or one account). The search box ("Search Services") narrows the
+  list to services whose name or any description holds the text. The date, category and status
+  pull-downs aren't on this tab.
+- Service: charges are grouped by merchant description. Known services are recognised by name
+  anywhere in the description (letters and digits only: "NETFLIX.COM 866…" is Netflix);
+  names under six letters only at the start of a word, so "hbo" isn't found in "Neighborhood".
+  Other descriptions drop words that don't tell services apart (com, www, inc, sub,
+  subscription, digital, online, payment, monthly, premium, paypal, sq…) and digits, so
+  "Daily Ledger Digital" and "DAILYLEDGER.COM*SUB" are one service; a service whose letters
+  begin another's (six letters or more) takes it in. Transfers are left out.
+- Found as a subscription (spending overall, and one of):
+  - a known service (streaming video and music, news, satellite radio, AI, cloud storage,
+    software and apps, games, VPNs…; about 50 names);
+  - a subscription-like category (entertainment, streaming, software, news, music, media, cloud,
+    membership, digital, apps, video, TV, magazines, books, games), charged in 2+ months, with at
+    least 2 charges and half of them at the very same amount;
+  - any category except bills (rent, mortgage, utilities, insurance, loans, phone, wireless,
+    internet, taxes, pay, interest, childcare, tuition, groceries, dining, gas/fuel, auto, health,
+    pharmacy), charged in 3+ months at a regular interval, with three quarters at the same amount.
+- Billed: from the middle gap between its charge dates (all years): Weekly (5–9 days), Monthly
+  (25–35), Quarterly (80–100), Twice a year (170–200), Yearly (340–390), "About every N days", or
+  "Once so far".
+- Columns: Service (with "n descriptions" under it when billed under more than one), Billed,
+  Charges in the year ("3 (+1 refund)" with refunds or credits), Latest charge (amount and date,
+  any year), "<year> so far" (this year) or "<year> total" (earlier years), and for this year
+  only "Est. <year>". Totals are charges less refunds and credits in the year (for this year,
+  Jan 1 to today), in the chosen accounts.
+- Ranking: by the year's total, highest first. Clicking "<year> so far" reverses it; Service sorts
+  A–Z (again for Z–A); Est. sorts highest first. The heading in use is blue with an arrow.
+- Total (n services): the services listed added up, for both money columns.
+- Estimate (this year only): the year so far plus each charge still to come before Dec 31 at the
+  service's latest amount and usual interval (a month, three months, a year… after the latest
+  charge, counting only dates after today). A service with no charge for more than two intervals
+  (plus a week) is taken to have stopped: nothing more is added. The note above the list says
+  this; the picked service's panel spells out its own sum ("Est. 2026: $42.97 so far + 1 more
+  monthly charge of $15.99 (next about 12/25/2026) = $58.96.").
+- Clicking a service (or Show Transactions in its right-click menu) picks it: its line turns
+  blue, and a panel under the list shows "<service> · <year> so far": charges, refunds, net,
+  billing, the estimate note, then its transactions in that year and those accounts, newest first
+  (Date, Description as written, Account, Category, Amount; charges red, refunds green) and a
+  Total that matches its line. Clicking it again lets it go.
+- Corrections (kept in the data file, so they last):
+  - Rename… (panel or right-click): a name field; Save or Enter keeps it, an empty name goes back to
+    the found one, Cancel leaves it.
+  - Merge into ▸ <service> (panel or right-click): every description of this service is billed
+    under the other from now on (and it's counted).
+  - Billed as: with more than one description, each is listed with how many transactions; Move
+    out makes that description a service of its own, counted.
+  - Don't count it (panel) / Don't Count This Service (right-click): leaves it out; it moves to
+    "Left out by you (n)" under the list, open, with Count it to bring it back.
+  - "Add a subscription from your other payees in <year> (n)" (closed to start): every other payee
+    with spending in the year, largest first (Payee, Billed, the year's total), each with Count it.
+- Sample data has TuneWave Music ($10.99 monthly), Daily Ledger Digital ($4.00 monthly; one month
+  billed as "DAILYLEDGER.COM*SUB"), Streamly ($15.99 monthly, with a $5.00 credit) and a yearly
+  CloudVault Backup ($99, in Shopping, not found on its own).
+- Check hooks: POCKET_LEDGER_VIEW=subscriptions; CHECKEN_SUBS_YEAR=<YYYY>;
+  CHECKEN_SUBS_SORT=<name|total|estimate>[-up|-down]; CHECKEN_SUBS_PICK=<service name>;
+  CHECKEN_SUBS_OTHERS=1 (opens the other payees).
+
 ## Settings (Checken › Settings…, ⌘,; also in the ⋯ menu)
 
 - One window, "Checken Settings", with two grey panels and Done (Escape closes it too). Changes
