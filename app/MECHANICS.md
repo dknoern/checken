@@ -439,13 +439,14 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 
 - A light grey page of white cards, as Quicken's Dashboard (not configurable yet). Three columns
   when wide, two, then one as the window narrows. In order (the person's arrangement):
-  Spending by Category (this month, top 7 + Other, ring chart with percent tags) · Income &
-  Expense (last 3 months, income dark blue, expense light blue, with totals and net) · Net Worth
-  (last 12 month-ends and today: net worth line over grey, assets green, liabilities red) —
-  then Account Balances (click to open the register) · Recent Transactions (two columns wide) —
-  then Budget (this month: budgeted income and expenses with the actual amount as a bar;
-  Surplus/To go, Left/Over in red) · Top Spending Payees (quarter to date, top 10) ·
-  Uncategorized Transactions (last 90 days; click to open it in the register).
+  Spending by Category (dates pull-down, This Month to start; top 7 + Other, ring chart with percent tags) · Income &
+  Expense (dates pull-down, Last 3 Months to start; a pair of bars per month, income dark blue,
+  expense light blue, with totals and net) · Net Worth (dates pull-down, Last 12 Months to start;
+  each month's end and today: net worth line over grey, assets green, liabilities red) —
+  then Account Balances (click to open the register; right-click for the account menu; sortable) · Recent Transactions (two columns wide) —
+  then Budget (dates pull-down, This Month to start: budgeted income and expenses with the actual amount as a bar;
+  Surplus/To go, Left/Over in red) · Top Spending Payees (dates pull-down, Quarter to Date to start; top 10) ·
+  Uncategorized Transactions (dates pull-down, Last 90 Days to start; click to open it in the register).
   Each row is as tall as its tallest card (Spending and Recent 420, Budget and the charts 300,
   the rest 330); the shorter cards in a row stretch to match.
 - Recent Transactions: period picker (Last 30 Days, Last 90 Days (default), This Year, Last 12
@@ -465,12 +466,62 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   until another line is opened from Home. The link goes away once the register shows anything else
   (another account, a group, another screen). Check hook: CHECKEN_HOME_PICK=<payee> (newest line
   with that payee; with POCKET_LEDGER_VIEW=home it shows Home on the way back).
-- Drilling down: each line of Spending by Category opens All Transactions (all accounts,
-  Transactions tab, any status) with Dates = This Month and that category chosen in the Category
-  pull-down (its subcategories included). "Other" opens the Spending tab for This Month with All
-  Categories. Each line of Top Spending Payees opens All Transactions with Dates = This Quarter (from
-  the first of the calendar quarter, a new choice in the Dates list) and the payee typed in the
-  search box; "(No payee)" isn't clickable. Lines light up under the pointer. Both show Clear
+- Spending by Category's dates: a pull-down on its subtitle line (beside "Total: $…"), as Recent
+  Transactions has: This Year, This Month (the default, each time Checken opens), Last Month, This
+  Quarter, Last 30 Days, Last 90 Days, All Dates (first to latest transaction), then Custom Dates…,
+  whose From/to calendars appear at the top of the card. The total, ring and list follow it.
+  "Open Reports" moved up to the title line. Check hook: CHECKEN_HOME_SPEND=month|last-month|
+  quarter|30|90|year|all|custom:YYYY-MM-DD:YYYY-MM-DD.
+- Income & Expense and Net Worth dates: a pull-down on each card's subtitle line ("By month",
+  "Month ends") with the report choices: This Month, Last Month, Last 3 Months (Income & Expense's
+  default), Year to Date, Last 12 Months (Net Worth's default), All Dates (first to latest
+  transaction), then Custom Dates…, whose From/to calendars sit at the top of the card. Defaults
+  come back each time Checken opens.
+  - Income & Expense: one pair of bars per calendar month in the dates; a first or last month cut by
+    the dates counts only its days inside them. Totals and net follow the dates.
+  - Net Worth: a point at each month's end in the dates, the last cut to the end of the dates and
+    never past today (with one month, the day before it starts is added). The footer shows the
+    last point ("Net Worth (Today)" only when that is today).
+  - Month labels thin out to fit (about 36 points each), always keeping the last month; Net Worth
+    shows every other month when it has more than six points.
+  Check hooks: CHECKEN_HOME_IE / CHECKEN_HOME_NW=month|last-month|3|ytd|12|all|custom:YYYY-MM-DD:YYYY-MM-DD.
+- Income & Expense bars: clicking a month's income bar opens All Transactions on the Income tab,
+  its expenses bar on the Spending tab, with Dates = Custom Dates from that month's first to last
+  day (cut to the card's dates), All Accounts, All Categories, Any Status. Each bar's half of its
+  month column (label included) takes the click; under the pointer it gets a light band, a hand
+  and a tip ("November 2026: $2,650.98 expenses"). The "‹ Back to Home" link returns to the
+  dashboard. Check hook: CHECKEN_HOME_DRILL=month:<YYYY-MM>:income|expenses.
+- Top Spending Payees' dates: a pull-down on its subtitle line (after "$shown of $total"), with the
+  same choices as Spending by Category: This Year, This Month, Last Month, Quarter to Date (the
+  default, each time Checken opens), Last 30 Days, Last 90 Days, All Dates, then Custom Dates…, whose
+  From/to calendars sit at the top of the card. The top 10, their bars and the totals follow it.
+  Check hook: CHECKEN_HOME_PAYEES=<as CHECKEN_HOME_SPEND>; CHECKEN_HOME_SCROLL=<points> scrolls
+  the dashboard down to the lower cards for screenshots.
+- Account Balances: clicking an account opens its register with the "‹ Back to Home" link over it.
+  Right-clicking an account shows the sidebar's menu: Account Settings…, Rename…, Update from Bank /
+  Stop Updating from Bank (or Connect to Bank (Plaid)…), Hide…, Delete…; the line stays lit while
+  it is open. Headings ACCOUNT and BALANCE sort the list: Account starts A–Z, Balance largest first;
+  a second click reverses, a third goes back to the sidebar's order (by type, then name). The sorted
+  heading is blue with a chevron (down = descending). Check hooks: CHECKEN_HOME_DRILL=account:<name>;
+  CHECKEN_HOME_BAL_SORT=<name|balance>[-up|-down].
+- Budget's dates: a pull-down on its subtitle line (after the months shown, "Dec 2026" or
+  "Oct – Dec 2026") with the report choices (This Month, the default; Last Month, Last 3 Months,
+  Year to Date, Last 12 Months, All Dates, Custom Dates…), since budgets are by month: the
+  budgeted amounts add up every month the dates touch, the actuals only the days inside them.
+  "View Budget" moved up to the title line; it opens the Budgets page at the last month shown (never
+  past this month) with a "‹ Back to Home" link above its title. Check hooks:
+  CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>; CHECKEN_HOME_DRILL=budget:now.
+- Uncategorized Transactions' dates: a pull-down on its subtitle line (after "n Transactions") with
+  the Spending by Category choices; Last 90 Days (the last 90 days to today) to start. Check hook:
+  CHECKEN_HOME_UNCAT=<as CHECKEN_DATES>.
+- Drilling down: each line of Spending by Category, and each wedge of its ring chart, opens All Transactions (all accounts,
+  Transactions tab, any status) with the card's dates and that category chosen in the Category
+  pull-down (its subcategories included). "Other" opens the Spending tab for the card's dates with
+  All Categories. Each line of Top Spending Payees opens All Transactions with the card's dates (Quarter
+  to Date: from the first of the calendar quarter, also a choice in the register's Dates list) and
+  the payee typed in the search box; "(No payee)" isn't clickable. Lines light up under the pointer; a wedge under the
+  pointer moves out 3 px and its line lights up (and the other way round), with a tip giving its
+  amount and percent. Both show Clear
   Filters and the "‹ Back to Home" link. Check hook: CHECKEN_HOME_DRILL=category:<name> | payee:<name>.
 - The item count reads "1 item" / "n items".
 

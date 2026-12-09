@@ -26,7 +26,7 @@ pub enum DateFilter {
 }
 
 impl DateFilter {
-    const ALL: [DateFilter; 7] = [
+    pub(super) const ALL: [DateFilter; 7] = [
         DateFilter::ThisYear,
         DateFilter::ThisMonth,
         DateFilter::LastMonth,
@@ -35,12 +35,12 @@ impl DateFilter {
         DateFilter::Last90,
         DateFilter::All,
     ];
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             DateFilter::All => "All Dates",
             DateFilter::ThisMonth => "This Month",
             DateFilter::LastMonth => "Last Month",
-            DateFilter::ThisQuarter => "This Quarter",
+            DateFilter::ThisQuarter => "Quarter to Date",
             DateFilter::Last30 => "Last 30 Days",
             DateFilter::Last90 => "Last 90 Days",
             DateFilter::ThisYear => "This Year",
@@ -81,11 +81,19 @@ impl DateFilter {
 
     /// CHECKEN_DATES=all|month|year|custom:<YYYY-MM-DD>:<YYYY-MM-DD> for checks.
     pub fn from_env() -> Option<DateFilter> {
-        let v = std::env::var("CHECKEN_DATES").ok()?;
+        DateFilter::parse(&std::env::var("CHECKEN_DATES").ok()?)
+    }
+
+    /// all|month|last-month|quarter|30|90|year|custom:<YYYY-MM-DD>:<YYYY-MM-DD>.
+    pub fn parse(v: &str) -> Option<DateFilter> {
         let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         Some(match v.split(':').collect::<Vec<_>>().as_slice() {
             ["all"] => DateFilter::All,
             ["month"] => DateFilter::ThisMonth,
+            ["last-month"] => DateFilter::LastMonth,
+            ["quarter"] => DateFilter::ThisQuarter,
+            ["30"] => DateFilter::Last30,
+            ["90"] => DateFilter::Last90,
             ["year"] => DateFilter::ThisYear,
             ["custom", a, b] => DateFilter::Custom(d(a)?, d(b)?),
             _ => return None,

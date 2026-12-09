@@ -100,6 +100,21 @@ pub struct HomeState {
     pub search: String,
     pub sort: (RecentSort, bool),
     pub period: RecentPeriod,
+    /// The Spending by Category card's dates (This Month to start).
+    pub spend_dates: register::DateFilter,
+    /// The Budget card's dates (This Month to start).
+    pub budget_period: Period,
+    /// The Uncategorized Transactions card's dates (Last 90 Days to start).
+    pub uncat_dates: register::DateFilter,
+    /// Account Balances' sort: None keeps the sidebar's order (by type, then
+    /// name); else the column and whether it runs descending.
+    pub bal_sort: Option<(BalSort, bool)>,
+    /// The Top Spending Payees card's dates (Quarter to Date to start).
+    pub payee_dates: register::DateFilter,
+    /// The Income & Expense card's dates (Last 3 Months to start).
+    pub ie_period: Period,
+    /// The Net Worth card's dates (Last 12 Months to start).
+    pub nw_period: Period,
     /// The transaction last opened from the dashboard; it stays highlighted.
     pub picked: Option<u64>,
     /// Scroll the Recent / Uncategorized lists to it once, on the way back.
@@ -139,11 +154,38 @@ impl Default for HomeState {
             search: std::env::var("CHECKEN_HOME_SEARCH").unwrap_or_default(),
             sort,
             period,
+            // CHECKEN_HOME_SPEND=<as CHECKEN_DATES> sets it for checks.
+            spend_dates: std::env::var("CHECKEN_HOME_SPEND").ok().and_then(|v| register::DateFilter::parse(&v)).unwrap_or(register::DateFilter::ThisMonth),
+            // CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>, CHECKEN_HOME_UNCAT=<as CHECKEN_DATES> (for checks).
+            budget_period: std::env::var("CHECKEN_HOME_BUDGET").ok().and_then(|v| Period::parse(&v)).unwrap_or(Period::ThisMonth),
+            uncat_dates: std::env::var("CHECKEN_HOME_UNCAT").ok().and_then(|v| register::DateFilter::parse(&v)).unwrap_or(register::DateFilter::Last90),
+            // CHECKEN_HOME_BAL_SORT=<name|balance>[-up|-down] sorts Account Balances for checks.
+            bal_sort: std::env::var("CHECKEN_HOME_BAL_SORT").ok().and_then(|v| {
+                let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+                let col = match name {
+                    "name" => BalSort::Name,
+                    "balance" => BalSort::Balance,
+                    _ => return None,
+                };
+                Some((col, dir.map_or(col == BalSort::Balance, |d| d == "down")))
+            }),
+            // CHECKEN_HOME_PAYEES=<as CHECKEN_DATES> sets it for checks.
+            payee_dates: std::env::var("CHECKEN_HOME_PAYEES").ok().and_then(|v| register::DateFilter::parse(&v)).unwrap_or(register::DateFilter::ThisQuarter),
+            // CHECKEN_HOME_IE / CHECKEN_HOME_NW=month|last-month|3|ytd|12|all|custom:<from>:<to>.
+            ie_period: std::env::var("CHECKEN_HOME_IE").ok().and_then(|v| Period::parse(&v)).unwrap_or(Period::Last3),
+            nw_period: std::env::var("CHECKEN_HOME_NW").ok().and_then(|v| Period::parse(&v)).unwrap_or(Period::Last12),
             picked: None,
             scroll_recent: false,
             scroll_uncat: false,
         }
     }
+}
+
+/// An Account Balances column that sorts when its heading is clicked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BalSort {
+    Name,
+    Balance,
 }
 
 /// Where a click on the dashboard leads.
@@ -155,6 +197,11 @@ enum Nav {
     Category(String),
     /// All Transactions for one payee this quarter (Top Spending Payees).
     Payee(String),
+    /// One month's income (Income tab) or expenses (Spending tab), from a bar
+    /// of Income & Expense: its first and last day inside the card's dates.
+    Month { from: NaiveDate, to: NaiveDate, income: bool },
+    /// The Budgets page at this month, with a way back to Home.
+    Budget(NaiveDate),
 }
 
 /// Spending by Category's last slice, holding the smaller categories.
@@ -210,7 +257,12 @@ impl App {
         });
         ui.add_space(10.0);
         let mut nav: Option<Nav> = None;
-        egui::ScrollArea::vertical().id_salt("dashboard").auto_shrink([false, false]).show(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().id_salt("dashboard").auto_shrink([false, false]);
+        // CHECKEN_HOME_SCROLL=<points> scrolls the dashboard down (for checks of the lower cards).
+        if let Some(y) = std::env::var("CHECKEN_HOME_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show(ui, |ui| {
             let width = ui.available_width() - 4.0;
             let cols = if width >= 860.0 {
                 3
@@ -250,10 +302,23 @@ impl App {
         });
         match nav {
             Some(Nav::View(v)) => self.go(v),
-            Some(Nav::Account(a)) => self.open_register(Some(a)),
+            Some(Nav::Account(a)) => {
+                // With a "‹ Back to Home" link over its register.
+                self.open_register(Some(a));
+                self.back_home = Some(Some(a));
+            }
             Some(Nav::Txn(a, id)) => self.open_from_home(a, id),
-            Some(Nav::Category(c)) => self.drill_down(register::DateFilter::ThisMonth, Some(c), None),
-            Some(Nav::Payee(p)) => self.drill_down(register::DateFilter::ThisQuarter, None, Some(p)),
+            Some(Nav::Category(c)) => self.drill_down(self.home.spend_dates, Some(c), None),
+            Some(Nav::Payee(p)) => self.drill_down(self.home.payee_dates, None, Some(p)),
+            Some(Nav::Budget(m)) => {
+                self.go(View::Budget);
+                self.budget_month = m;
+                self.back_home = Some(None);
+            }
+            Some(Nav::Month { from, to, income }) => {
+                self.drill_down(register::DateFilter::Custom(from, to), None, None);
+                self.reg_tab = if income { register::RegTab::Income } else { register::RegTab::Spending };
+            }
             None => {}
         }
     }
@@ -331,13 +396,29 @@ impl App {
     }
 
     fn budget_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
-        let t = today();
-        let (m0, m1) = (first_of_month(t), last_of_month(t));
-        let (shell, body) = card_shell(ui, rect, "Budget", &t.format("%B %Y").to_string());
+        // Budgets are by month, so the dates are the report choices (whole months).
+        let (m0, m1) = self.home.budget_period.range(&self.ledger);
+        let months = |a: NaiveDate, b: NaiveDate| {
+            if first_of_month(a) == first_of_month(b) {
+                a.format("%b %Y").to_string()
+            } else if a.year() == b.year() {
+                format!("{} – {}", a.format("%b"), b.format("%b %Y"))
+            } else {
+                format!("{} – {}", a.format("%b %Y"), b.format("%b %Y"))
+            }
+        };
+        let (shell, mut body) = card_shell(ui, rect, "Budget", &months(m0, m1));
+        let mut period = self.home.budget_period;
+        card_period(ui, shell, &mut body, "budget_period", &mut period, &self.ledger);
+        self.home.budget_period = period;
         let mut nav = None;
-        let mut head = child(ui, shell, "budget_head", Layout::right_to_left(Align::Center));
-        if head.link(RichText::new("View Budget").size(13.0)).clicked() {
-            nav = Some(Nav::View(View::Budget));
+        // View Budget sits on the title line, leaving the subtitle line to the dates.
+        let title_line = Rect::from_min_max(pos2(rect.left() + 120.0, rect.top() + 8.0), pos2(rect.right() - 16.0, rect.top() + 30.0));
+        let mut top = child(ui, title_line, "budget_view", Layout::right_to_left(Align::Center));
+        // Opens the Budgets page at the last month shown (never past this one).
+        let open_at = first_of_month(m1.min(last_of_month(today())));
+        if top.link(RichText::new("View Budget").size(13.0)).on_hover_text(format!("Open the budget for {}", open_at.format("%B %Y"))).clicked() {
+            nav = Some(Nav::Budget(open_at));
         }
         let (income, spent) = self.income_spending(m0, m1);
         let plan = |kind: CatKind| -> f64 {
@@ -353,15 +434,18 @@ impl App {
     }
 
     fn income_expense_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
-        let (shell, body) = card_shell(ui, rect, "Income & Expense", "Last 3 Months");
-        let _ = shell;
-        let t = today();
-        let months: Vec<NaiveDate> = (0..3).rev().map(|k| first_of_month(t) - chrono::Months::new(k)).collect();
-        let data: Vec<(NaiveDate, f64, f64)> = months
-            .iter()
+        let (shell, mut body) = card_shell(ui, rect, "Income & Expense", "By month");
+        let mut period = self.home.ie_period;
+        card_period(ui, shell, &mut body, "ie_period", &mut period, &self.ledger);
+        self.home.ie_period = period;
+        // One pair of bars per month; the first and last months count only
+        // the days inside the dates.
+        let (from, to) = period.range(&self.ledger);
+        let data: Vec<(NaiveDate, f64, f64)> = reports::months_in(from, to)
+            .into_iter()
             .map(|m| {
-                let (i, s) = self.income_spending(*m, last_of_month(*m));
-                (*m, i, s)
+                let (i, s) = self.income_spending(m.max(from), last_of_month(m).min(to));
+                (m, i, s)
             })
             .collect();
         let foot_h = 44.0;
@@ -380,15 +464,35 @@ impl App {
             p.text(pos2(plot.left() + label_w - 8.0, y), Align2::RIGHT_CENTER, short_money(v), FontId::proportional(11.5), MUTED);
             v += step;
         }
-        let gw = (plot.width() - label_w) / data.len() as f32;
-        let bw = (gw * 0.2).clamp(8.0, 30.0);
+        let gw = (plot.width() - label_w) / data.len().max(1) as f32;
+        let bw = (gw * 0.2).min(30.0).max((gw * 0.42).min(8.0));
+        let every = label_every(data.len(), plot.width() - label_w);
+        let mut nav = None;
         for (k, (m, inc, exp)) in data.iter().enumerate() {
             let cx = plot.left() + label_w + gw * (k as f32 + 0.5);
-            for (val, col, dx) in [(*inc, INCOME_BAR, -bw - 1.0), (*exp, EXPENSE_BAR, 1.0)] {
+            let (a, b) = ((*m).max(from), last_of_month(*m).min(to));
+            for (income, val, col, dx) in [(true, *inc, INCOME_BAR, -bw - 1.0), (false, *exp, EXPENSE_BAR, 1.0)] {
+                // Each bar opens its month's income or expenses; its half of the
+                // month's column (with the month label) is the place to click.
+                let half = if income { cx - gw / 2.0..=cx } else { cx..=cx + gw / 2.0 };
+                let hit = Rect::from_x_y_ranges(half, plot_top..=axis_bottom + 30.0);
+                let resp = ui.interact(hit, ui.scope_id().with(("ie_bar", k, income)), Sense::click());
+                if resp.hovered() {
+                    let band = Rect::from_min_max(pos2(cx + dx - 3.0, plot_top), pos2(cx + dx + bw + 3.0, axis_bottom));
+                    p.rect_filled(band, 3.0, HOVER);
+                }
+                let what = if income { "income" } else { "expenses" };
+                let tip = format!("{}: {} {}\nShow these transactions", m.format("%B %Y"), money(val), what);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                    nav = Some(Nav::Month { from: a, to: b, income });
+                }
                 let r = Rect::from_min_max(pos2(cx + dx, y_of(val)), pos2(cx + dx + bw, axis_bottom));
                 if r.height() > 0.5 {
                     p.rect_filled(r, egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, col);
                 }
+            }
+            if (data.len() - 1 - k) % every != 0 {
+                continue;
             }
             p.text(pos2(cx, axis_bottom + 4.0), Align2::CENTER_TOP, m.format("%b").to_string(), FontId::proportional(11.5), MUTED);
             p.text(pos2(cx, axis_bottom + 17.0), Align2::CENTER_TOP, m.format("'%y").to_string(), FontId::proportional(11.5), MUTED);
@@ -400,14 +504,28 @@ impl App {
         footer_figure(&p, foot.left(), foot, "Total Income", &money_whole(ti), Color32::from_gray(25), Some(INCOME_BAR), false);
         footer_figure(&p, foot.left() + third, foot, "Total Expense", &money_whole(-te), Color32::from_gray(25), Some(EXPENSE_BAR), false);
         footer_figure(&p, foot.right(), foot, "Net Income", &money_whole(net), if net < 0.0 { RED } else { GREEN }, None, true);
-        None
+        nav
     }
 
     fn net_worth_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
-        let (_, body) = card_shell(ui, rect, "Net Worth", "Last 12 Months");
+        let (shell, mut body) = card_shell(ui, rect, "Net Worth", "Month ends");
+        let mut period = self.home.nw_period;
+        card_period(ui, shell, &mut body, "nw_period", &mut period, &self.ledger);
+        self.home.nw_period = period;
         let t = today();
-        // Month ends for the past 11 months, then today.
-        let dates: Vec<NaiveDate> = (1..12).rev().map(|k| last_of_month(first_of_month(t) - chrono::Months::new(k))).chain([t]).collect();
+        // Each month's end in the dates (the last one cut to the end of the
+        // dates, never past today); with only one, the day before they start too.
+        let (from, to) = period.range(&self.ledger);
+        let end = to.min(t);
+        let mut dates: Vec<NaiveDate> = reports::months_in(from, end).into_iter().map(|m| last_of_month(m).min(end)).collect();
+        dates.dedup();
+        if dates.len() < 2 {
+            let start = from.min(end) - chrono::Days::new(1);
+            dates.insert(0, start);
+            if dates.len() < 2 {
+                dates.push(end);
+            }
+        }
         let split = |d: NaiveDate| -> (f64, f64) {
             let (mut a, mut l) = (0.0, 0.0);
             for acct in &self.ledger.accounts {
@@ -457,9 +575,10 @@ impl App {
         p.add(line(pts.iter().enumerate().map(|(i, x)| pos2(x_of(i), y_of(x.0))).collect(), ASSET_LINE, 1.8));
         p.add(line(pts.iter().enumerate().map(|(i, x)| pos2(x_of(i), y_of(x.1))).collect(), LIAB_LINE, 1.8));
         p.add(line(nw, Color32::from_gray(70), 2.0));
+        // As many month labels as fit (every other one at the usual size), ending with the last.
+        let every = label_every(dates.len(), plot.right() - left).max(if dates.len() > 6 { 2 } else { 1 });
         for (i, d) in dates.iter().enumerate() {
-            // Every other month, ending with this one.
-            if (dates.len() - 1 - i) % 2 == 1 {
+            if (dates.len() - 1 - i) % every != 0 {
                 continue;
             }
             p.text(pos2(x_of(i), axis_bottom + 4.0), Align2::CENTER_TOP, d.format("%b").to_string(), FontId::proportional(11.5), MUTED);
@@ -468,7 +587,7 @@ impl App {
         let (a, l) = *pts.last().unwrap();
         let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - foot_h), body.max);
         let third = foot.width() / 3.0;
-        let nw_label = if foot.width() >= 360.0 { "Net Worth (Today)" } else { "Net Worth" };
+        let nw_label = if foot.width() >= 360.0 && end == t { "Net Worth (Today)" } else { "Net Worth" };
         footer_figure(&p, foot.left(), foot, nw_label, &money_whole(a + l), amount_color(a + l), Some(Color32::from_gray(70)), false);
         footer_figure(&p, foot.left() + third * 1.15, foot, "Assets", &money_whole(a), Color32::from_gray(25), Some(ASSET_LINE), false);
         footer_figure(&p, foot.right(), foot, "Liabilities", &money_whole(l), amount_color(l), Some(LIAB_LINE), true);
@@ -476,8 +595,10 @@ impl App {
     }
 
     fn spending_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
-        let t = today();
-        let actual = self.ledger.actuals(first_of_month(t), last_of_month(t));
+        let span = self.ledger.date_span();
+        let dates = self.home.spend_dates;
+        let (from, to) = dates.range(span);
+        let actual = self.ledger.actuals(from, to);
         let mut rows: Vec<(String, f64)> = reports::top_totals(&actual)
             .into_iter()
             .filter(|(c, v)| !self.is_income_cat(c) && *v > 0.0)
@@ -490,15 +611,26 @@ impl App {
             rows.push((OTHER.into(), other));
         }
         let total: f64 = rows.iter().map(|r| r.1).sum();
-        let (shell, body) = card_shell(ui, rect, "Spending by Category", &format!("Total: {}  ·  This Month", money(total)));
+        let (shell, mut body) = card_shell(ui, rect, "Spending by Category", &format!("Total: {}", money(total)));
         let mut nav = None;
-        let mut head = child(ui, shell, "spend_head", Layout::right_to_left(Align::Center));
-        if head.link(RichText::new("Open Reports").size(13.0)).clicked() {
+        // The dates pull-down (as Recent Transactions has).
+        let mut dates_now = dates;
+        card_dates(ui, shell, &mut body, "spend_dates", &mut dates_now, span, (from, to));
+        self.home.spend_dates = dates_now;
+        // Open Reports sits on the title line, leaving the subtitle line to the dates.
+        let title_line = Rect::from_min_max(pos2(rect.left() + 180.0, rect.top() + 8.0), pos2(rect.right() - 16.0, rect.top() + 30.0));
+        let mut top = child(ui, title_line, "spend_reports", Layout::right_to_left(Align::Center));
+        if top.link(RichText::new("Open Reports").size(13.0)).clicked() {
             nav = Some(Nav::View(View::Reports));
         }
+        let when = match dates {
+            register::DateFilter::Custom(a, b) => format!("{} – {}", fmt_date(a), fmt_date(b)),
+            f => f.label().to_string(),
+        };
         let p = ui.painter().with_clip_rect(rect);
         if rows.is_empty() {
-            p.text(body.center(), Align2::CENTER_CENTER, "No spending yet this month.", FontId::proportional(14.0), MUTED);
+            let msg = if dates == register::DateFilter::ThisMonth { "No spending yet this month." } else { "No spending in these dates." };
+            p.text(body.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), MUTED);
             return nav;
         }
         let wide = body.width() >= 420.0;
@@ -509,7 +641,29 @@ impl App {
             let r = (body.height() * 0.16).min(56.0);
             (pos2(body.center().x, body.top() + r + 4.0), r)
         };
-        donut(ui, ring_c, outer, outer * 0.55, &rows.iter().map(|r| r.1).collect::<Vec<_>>());
+        // A wedge opens its transactions, as its line in the list does.
+        let values: Vec<f64> = rows.iter().map(|r| r.1).collect();
+        let inner = outer * 0.55;
+        let ring_rect = Rect::from_center_size(ring_c, vec2(outer * 2.0 + 12.0, outer * 2.0 + 12.0));
+        let ring = ui.interact(ring_rect, ui.scope_id().with("spend_ring"), Sense::click());
+        let wedge = ring.hover_pos().and_then(|pos| donut_slice_at(ring_c, outer, inner, &values, pos));
+        if let Some(i) = wedge {
+            let (name, v) = &rows[i];
+            let tip = if dates == register::DateFilter::ThisMonth {
+                if name == OTHER { "Show this month's spending".to_string() } else { format!("Show this month's {name} transactions") }
+            } else if name == OTHER {
+                format!("Show the spending, {when}")
+            } else {
+                format!("Show the {name} transactions, {when}")
+            };
+            ring.clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{name}  ·  {}  ·  {:.2}%\n{tip}", money(*v), v / total * 100.0));
+            if ring.clicked() {
+                nav = Some(Nav::Category(name.clone()));
+            }
+        }
+        let mut row_hover = None;
         let list = if wide {
             Rect::from_min_max(pos2(ring_c.x + outer + 28.0, body.top()), body.max)
         } else {
@@ -530,9 +684,19 @@ impl App {
             let hit = Rect::from_min_max(pos2(list.left() - 6.0, y), pos2(list.right() + 4.0, y + row_h - 1.0));
             let resp = ui.interact(hit, ui.scope_id().with(("spend_row", i)), Sense::click());
             if resp.hovered() {
+                row_hover = Some(i);
+            }
+            // The line lights up with its wedge, and the wedge with its line.
+            if resp.hovered() || wedge == Some(i) {
                 p.rect_filled(hit, 3.0, HOVER);
             }
-            let tip = if name == OTHER { "Show this month's spending".to_string() } else { format!("Show this month's {name} transactions") };
+            let tip = if dates == register::DateFilter::ThisMonth {
+                if name == OTHER { "Show this month's spending".to_string() } else { format!("Show this month's {name} transactions") }
+            } else if name == OTHER {
+                format!("Show the spending, {when}")
+            } else {
+                format!("Show the {name} transactions, {when}")
+            };
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                 nav = Some(Nav::Category(name.clone()));
             }
@@ -546,6 +710,7 @@ impl App {
             p.hline(list.x_range(), y + row_h - 1.0, Stroke::new(1.0, Color32::from_gray(238)));
             y += row_h;
         }
+        donut_with(ui, ring_c, outer, inner, &values, None, wedge.or(row_hover));
         nav
     }
 
@@ -749,18 +914,69 @@ impl App {
     fn balances_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
         let mut accts: Vec<&Account> = self.ledger.accounts.iter().filter(|a| !a.closed).collect();
         accts.sort_by_key(|a| (a.kind.group(), a.name.to_lowercase()));
+        // Name A–Z or balance largest first on the first click; ties keep the type order.
+        match self.home.bal_sort {
+            Some((BalSort::Name, desc)) => {
+                accts.sort_by_key(|a| a.name.to_lowercase());
+                if desc {
+                    accts.reverse();
+                }
+            }
+            Some((BalSort::Balance, desc)) => {
+                let bal = |a: &Account| self.ledger.balance(a.id);
+                accts.sort_by(|a, b| if desc { bal(b).total_cmp(&bal(a)) } else { bal(a).total_cmp(&bal(b)) });
+            }
+            None => {}
+        }
         let (_, body) = card_shell(ui, rect, "Account Balances", &format!("{} Accounts", accts.len()));
-        let list = Rect::from_min_max(pos2(body.left() - 8.0, body.top() - 6.0), pos2(body.right() + 8.0, rect.bottom() - 6.0));
+        // Headings: Account and Balance sort (again to reverse, a third time
+        // back to the sidebar's order).
+        let head = Rect::from_min_max(pos2(body.left(), body.top() - 6.0), pos2(body.right(), body.top() + 16.0));
+        let mut clicked: Option<BalSort> = None;
+        for (col, label, left) in [(BalSort::Name, "ACCOUNT", true), (BalSort::Balance, "BALANCE", false)] {
+            let p = ui.painter().with_clip_rect(rect);
+            let sorted = self.home.bal_sort.filter(|s| s.0 == col);
+            let color = if sorted.is_some() { ACCENT } else { MUTED };
+            let g = p.layout_no_wrap(label.to_string(), head_font(), color);
+            let w = g.size().x;
+            let (x, align) = if left { (head.left(), Align2::LEFT_CENTER) } else { (head.right() - if sorted.is_some() { 14.0 } else { 0.0 }, Align2::RIGHT_CENTER) };
+            let tr = p.text(pos2(x, head.center().y), align, label, head_font(), color);
+            if let Some((_, desc)) = sorted {
+                chevron(&p, pos2(tr.right() + 8.0, head.center().y), desc, ACCENT);
+            }
+            let hit = Rect::from_min_max(pos2(tr.left() - 4.0, head.top()), pos2(tr.left() + w + 18.0, head.bottom()));
+            let tip = match sorted {
+                Some(_) => format!("Sorted by {}. Click to reverse; again for the usual order", label.to_lowercase()),
+                None => format!("Sort by {}", label.to_lowercase()),
+            };
+            let resp = ui.interact(hit, ui.scope_id().with(("bal_head", label)), Sense::click());
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                clicked = Some(col);
+            }
+        }
+        if let Some(col) = clicked {
+            let first = col == BalSort::Balance;
+            self.home.bal_sort = match self.home.bal_sort {
+                Some((c, d)) if c == col && d == first => Some((col, !first)),
+                Some((c, _)) if c == col => None,
+                _ => Some((col, first)),
+            };
+        }
+        ui.painter().with_clip_rect(rect).hline(body.left() - 8.0..=body.right() + 8.0, head.bottom() + 2.0, Stroke::new(1.0, Color32::from_gray(225)));
+        let list = Rect::from_min_max(pos2(body.left() - 8.0, head.bottom() + 3.0), pos2(body.right() + 8.0, rect.bottom() - 6.0));
         let mut lu = child(ui, list, "bal_list", Layout::top_down(Align::Min));
         lu.spacing_mut().item_spacing.y = 0.0;
         let mut nav = None;
-        let ids: Vec<(u32, String, &'static str, f64)> =
-            accts.iter().map(|a| (a.id, a.name.clone(), a.kind.label(), self.ledger.balance(a.id))).collect();
+        let mut act: Option<AcctAct> = None;
+        let ids: Vec<(u32, String, &'static str, f64, Option<String>)> = accts
+            .iter()
+            .map(|a| (a.id, a.name.clone(), a.kind.label(), self.ledger.balance(a.id), self.ledger.plaid.links.get(&a.id).map(|l| l.item_id.clone())))
+            .collect();
         egui::ScrollArea::vertical().id_salt("bal_scroll").auto_shrink([false, false]).show(&mut lu, |ui| {
-            for (id, name, kind, bal) in ids {
+            for (id, name, kind, bal, linked) in ids {
                 let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 44.0), Sense::click());
                 let p = ui.painter();
-                if resp.hovered() {
+                if resp.hovered() || resp.context_menu_opened() {
                     p.rect_filled(r, 0.0, Color32::from_rgb(0xee, 0xf4, 0xfc));
                 }
                 p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, Color32::from_gray(236)));
@@ -769,21 +985,28 @@ impl App {
                 p.galley(pos2(right, r.center().y - money_g.size().y / 2.0), money_g, Color32::BLACK);
                 truncated(p, pos2(r.left() + 8.0, r.top() + 14.0), right - r.left() - 20.0, &name, FontId::proportional(14.0), ACCENT, false);
                 p.text(pos2(r.left() + 8.0, r.top() + 31.0), Align2::LEFT_CENTER, kind, FontId::proportional(12.5), MUTED);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open its register").clicked() {
+                // Right-click: the sidebar's account menu.
+                resp.context_menu(|ui| super::account_menu(ui, id, linked.as_deref(), &mut act));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open its register (right-click for more)").clicked() {
                     nav = Some(Nav::Account(id));
                 }
             }
         });
+        if let Some(a) = act {
+            let ctx = ui.ctx().clone();
+            self.account_act(&ctx, a);
+        }
         nav
     }
 
     fn payees_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
-        let t = today();
-        let q0 = NaiveDate::from_ymd_opt(t.year(), (t.month0() / 3) * 3 + 1, 1).unwrap_or(t);
+        let span = self.ledger.date_span();
+        let dates = self.home.payee_dates;
+        let (from, to) = dates.range(span);
         let mut by: BTreeMap<String, f64> = BTreeMap::new();
         let mut all = 0.0;
         for x in &self.ledger.transactions {
-            if x.date < q0 || x.date > t || x.transfer.is_some() {
+            if x.date < from || x.date > to || x.transfer.is_some() {
                 continue;
             }
             let spent: f64 = x
@@ -801,10 +1024,18 @@ impl App {
         rows.sort_by(|a, b| b.1.total_cmp(&a.1));
         rows.truncate(10);
         let shown: f64 = rows.iter().map(|r| r.1).sum();
-        let (_, body) = card_shell(ui, rect, "Top Spending Payees", &format!("{} out of {}  ·  Quarter to Date", money_whole(shown), money_whole(all)));
+        let (shell, mut body) = card_shell(ui, rect, "Top Spending Payees", &format!("{} of {}", money_whole(shown), money_whole(all)));
+        let mut dates_now = dates;
+        card_dates(ui, shell, &mut body, "payee_dates", &mut dates_now, span, (from, to));
+        self.home.payee_dates = dates_now;
+        let when = match dates {
+            register::DateFilter::Custom(a, b) => format!("{} – {}", fmt_date(a), fmt_date(b)),
+            f => f.label().to_lowercase(),
+        };
         let p = ui.painter().with_clip_rect(rect);
         if rows.is_empty() {
-            p.text(body.center(), Align2::CENTER_CENTER, "No spending yet this quarter.", FontId::proportional(14.0), MUTED);
+            let msg = if dates == register::DateFilter::ThisQuarter { "No spending yet this quarter." } else { "No spending in these dates." };
+            p.text(body.center(), Align2::CENTER_CENTER, msg, FontId::proportional(14.0), MUTED);
             return None;
         }
         let max = rows[0].1.max(1.0);
@@ -814,14 +1045,14 @@ impl App {
         let mut nav = None;
         for (k, (name, v)) in rows.iter().enumerate() {
             let cy = body.top() - 2.0 + row_h * (k as f32 + 0.5);
-            // Each payee opens its transactions this quarter.
+            // Each payee opens its transactions in the card's dates.
             if name != NO_PAYEE {
                 let hit = Rect::from_min_max(pos2(body.left() - 6.0, cy - row_h / 2.0), pos2(body.right() + 6.0, cy + row_h / 2.0 - 1.0));
                 let resp = ui.interact(hit, ui.scope_id().with(("payee_row", k)), Sense::click());
                 if resp.hovered() {
                     p.rect_filled(hit, 3.0, HOVER);
                 }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Show {name} transactions this quarter")).clicked() {
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Show {name} transactions, {when}")).clicked() {
                     nav = Some(Nav::Payee(name.clone()));
                 }
             }
@@ -838,18 +1069,23 @@ impl App {
 
     fn uncategorized_card(&mut self, ui: &mut egui::Ui, rect: Rect) -> Option<Nav> {
         let t = today();
-        let from = t - chrono::Days::new(89);
+        let span = self.ledger.date_span();
+        let dates = self.home.uncat_dates;
+        let (from, to) = dates.range(span);
         let mut idx: Vec<usize> = (0..self.ledger.transactions.len())
             .filter(|&i| {
                 let x = &self.ledger.transactions[i];
-                x.date >= from && x.date <= t && x.transfer.is_none() && x.splits.is_empty() && x.category.is_empty()
+                x.date >= from && x.date <= to && x.transfer.is_none() && x.splits.is_empty() && x.category.is_empty()
             })
             .collect();
         idx.sort_by_key(|&i| std::cmp::Reverse((self.ledger.transactions[i].date, self.ledger.transactions[i].id)));
         let n = idx.len();
-        let (_, body) = card_shell(ui, rect, "Uncategorized Transactions", &format!("{} Transaction{}  ·  Last 90 Days", n, if n == 1 { "" } else { "s" }));
+        let (shell, mut body) = card_shell(ui, rect, "Uncategorized Transactions", &format!("{} Transaction{}", n, if n == 1 { "" } else { "s" }));
+        let mut dates_now = dates;
+        card_dates(ui, shell, &mut body, "uncat_dates", &mut dates_now, span, (from, to));
+        self.home.uncat_dates = dates_now;
         if idx.is_empty() {
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, "Everything has a category.", FontId::proportional(14.0), MUTED);
+            ui.painter().with_clip_rect(rect).text(body.center(), Align2::CENTER_CENTER, "Everything has a category.", FontId::proportional(14.0), MUTED);
             return None;
         }
         let list = Rect::from_min_max(pos2(body.left() - 8.0, body.top() - 6.0), pos2(body.right() + 8.0, rect.bottom() - 6.0));
@@ -916,6 +1152,92 @@ fn card_shell(ui: &egui::Ui, rect: Rect, title: &str, subtitle: &str) -> (Rect, 
     let controls = Rect::from_min_max(pos2(sub.right() + 12.0, rect.top() + 32.0), pos2(rect.right() - 16.0, rect.top() + 56.0));
     let body = Rect::from_min_max(pos2(l, rect.top() + 74.0), pos2(rect.right() - 16.0, rect.bottom() - 12.0));
     (controls, body)
+}
+
+/// A card's dates pull-down of register date choices (as Recent Transactions
+/// has) on its subtitle line; with Custom Dates, From/To calendars take the
+/// top of the body, which shrinks to make room. `shown` is the range now
+/// showing, where Custom Dates starts.
+fn card_dates(ui: &mut egui::Ui, shell: Rect, body: &mut Rect, id: &str, dates: &mut register::DateFilter, span: (NaiveDate, NaiveDate), shown: (NaiveDate, NaiveDate)) {
+    let mut head = child(ui, shell, &format!("{id}_head"), Layout::left_to_right(Align::Center));
+    head.spacing_mut().interact_size.y = 22.0;
+    let sep = head.cursor().left();
+    head.painter().vline(sep - 5.0, shell.top() + 4.0..=shell.bottom() - 4.0, Stroke::new(1.0, Color32::from_gray(215)));
+    let custom = matches!(dates, register::DateFilter::Custom(..));
+    egui::ComboBox::from_id_salt(id).selected_text(RichText::new(dates.label()).size(13.0)).width(118.0).show_ui(&mut head, |ui| {
+        for f in register::DateFilter::ALL {
+            let r = ui.selectable_label(*dates == f, f.label());
+            let r = if f == register::DateFilter::All {
+                r.on_hover_text(format!("From the first transaction ({}) to the latest ({})", fmt_date(span.0), fmt_date(span.1)))
+            } else {
+                r
+            };
+            if r.clicked() {
+                *dates = f;
+            }
+        }
+        ui.separator();
+        // Starts from the dates showing; From/To calendars appear under it.
+        if ui.selectable_label(custom, CUSTOM_DATES).clicked() && !custom {
+            *dates = register::DateFilter::Custom(shown.0, shown.1);
+        }
+    });
+    if let register::DateFilter::Custom(mut a, mut b) = *dates {
+        // No room on the subtitle line: the From/To calendars sit at the top of the card.
+        let strip = Rect::from_min_size(body.min, vec2(body.width(), 26.0));
+        let mut row = child(ui, strip, &format!("{id}_custom"), Layout::left_to_right(Align::Center));
+        if custom_range(&mut row, &format!("{id}_range"), &mut a, &mut b) {
+            *dates = register::DateFilter::Custom(a, b);
+        }
+        body.min.y += 34.0;
+    }
+}
+
+/// A card's dates pull-down on its subtitle line (the report choices, All
+/// Dates and Custom Dates…); with Custom Dates, From/To calendars take the
+/// top of the card's body, which shrinks to make room. True when it changed.
+fn card_period(ui: &mut egui::Ui, shell: Rect, body: &mut Rect, id: &str, period: &mut Period, ledger: &Ledger) -> bool {
+    let before = *period;
+    let mut head = child(ui, shell, &format!("{id}_head"), Layout::left_to_right(Align::Center));
+    head.spacing_mut().interact_size.y = 22.0;
+    let sep = head.cursor().left();
+    head.painter().vline(sep - 5.0, shell.top() + 4.0..=shell.bottom() - 4.0, Stroke::new(1.0, Color32::from_gray(215)));
+    let custom = matches!(period, Period::Custom { .. });
+    let shown = if custom { CUSTOM_DATES.trim_end_matches('…').to_string() } else { period.label() };
+    egui::ComboBox::from_id_salt(id).selected_text(RichText::new(shown).size(13.0)).width(124.0).show_ui(&mut head, |ui| {
+        for p in Period::ALL {
+            let r = ui.selectable_label(*period == p, p.label());
+            let r = if p == Period::All {
+                let (a, b) = ledger.date_span();
+                r.on_hover_text(format!("From the first transaction ({}) to the latest ({})", fmt_date(a), fmt_date(b)))
+            } else {
+                r
+            };
+            if r.clicked() {
+                *period = p;
+            }
+        }
+        ui.separator();
+        if ui.selectable_label(custom, CUSTOM_DATES).clicked() && !custom {
+            let (from, to) = period.range(ledger);
+            *period = Period::Custom { from, to };
+        }
+    });
+    if let Period::Custom { mut from, mut to } = *period {
+        let strip = Rect::from_min_size(body.min, vec2(body.width(), 26.0));
+        let mut row = child(ui, strip, &format!("{id}_custom"), Layout::left_to_right(Align::Center));
+        if custom_range(&mut row, &format!("{id}_range"), &mut from, &mut to) {
+            *period = Period::Custom { from, to };
+        }
+        body.min.y += 34.0;
+    }
+    *period != before
+}
+
+/// Which of `n` evenly spread x-axis labels to draw so they don't crowd
+/// `width` (about 36 px each), always including the last.
+fn label_every(n: usize, width: f32) -> usize {
+    ((n as f32 * 36.0 / width.max(1.0)).ceil() as usize).max(1)
 }
 
 /// A child area of the page at `rect`, clipped to it.

@@ -10,6 +10,14 @@ impl App {
         if self.budget_buf_month != Some(m0) {
             self.refill_budget_buf();
         }
+        // Opened from Home's Budget card: a way back, above the title.
+        if self.back_home.is_some() {
+            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Home").size(14.0).color(ACCENT)).frame(false));
+            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Home screen").clicked() {
+                self.back_to_home();
+            }
+            ui.add_space(-2.0);
+        }
         page_title(ui, "Budgets", "Plan each category for the month, then watch how you're doing.", None);
         ui.add_space(10.0);
         band(ui, |ui| ui.horizontal(|ui| {

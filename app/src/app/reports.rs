@@ -55,6 +55,23 @@ impl Period {
     }
 }
 
+impl Period {
+    /// month|last-month|3|ytd|12|all|custom:<YYYY-MM-DD>:<YYYY-MM-DD>, for check hooks.
+    pub(super) fn parse(v: &str) -> Option<Period> {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        Some(match v.split(':').collect::<Vec<_>>().as_slice() {
+            ["month"] => Period::ThisMonth,
+            ["last-month"] => Period::LastMonth,
+            ["3"] => Period::Last3,
+            ["ytd"] => Period::YearToDate,
+            ["12"] => Period::Last12,
+            ["all"] => Period::All,
+            ["custom", a, b] => Period::Custom { from: d(a)?, to: d(b)? },
+            _ => return None,
+        })
+    }
+}
+
 /// A report date-range pull-down: the fixed choices, All Dates, and Custom
 /// Dates… (which starts from the range shown and adds From/To calendars
 /// beside it). True when the period changed.
@@ -292,7 +309,7 @@ impl Table {
     }
 }
 
-fn months_in(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+pub(super) fn months_in(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
     let mut v = Vec::new();
     let mut m = first_of_month(from);
     while m <= to {

@@ -331,6 +331,78 @@
       "group": "reports",
       "value": 280,
       "source": "src/app/reports.rs picked_transactions"
+    },
+    {
+      "name": "Home Spending by Category wedge click",
+      "group": "home",
+      "value": "opens the same transactions as its list line (category, This Month; Other: Spending tab)",
+      "source": "src/app/home.rs spending_card"
+    },
+    {
+      "name": "Home Spending by Category default dates",
+      "group": "home",
+      "value": "This Month",
+      "source": "src/app/home.rs HomeState::default (spend_dates)"
+    },
+    {
+      "name": "Home Income & Expense default dates",
+      "group": "home",
+      "value": "Last 3 Months",
+      "source": "src/app/home.rs HomeState::default (ie_period)"
+    },
+    {
+      "name": "Home Net Worth default dates",
+      "group": "home",
+      "value": "Last 12 Months",
+      "source": "src/app/home.rs HomeState::default (nw_period)"
+    },
+    {
+      "name": "Home chart month label spacing (points)",
+      "group": "home",
+      "value": 36,
+      "source": "src/app/home.rs label_every"
+    },
+    {
+      "name": "Home Income & Expense bar click",
+      "group": "home",
+      "value": "All Transactions, Income or Spending tab, that month as Custom Dates, with Back to Home",
+      "source": "src/app/home.rs income_expense_card, Nav::Month"
+    },
+    {
+      "name": "Home Top Spending Payees default dates",
+      "group": "home",
+      "value": "Quarter to Date",
+      "source": "src/app/home.rs HomeState::default (payee_dates)"
+    },
+    {
+      "name": "Home Account Balances first sort direction",
+      "group": "home",
+      "value": "Account A\u2013Z; Balance largest first",
+      "source": "src/app/home.rs balances_card"
+    },
+    {
+      "name": "Home Account Balances right-click menu",
+      "group": "home",
+      "value": "same as the sidebar's (Account Settings\u2026, Rename\u2026, bank, Hide\u2026, Delete\u2026)",
+      "source": "src/app.rs account_menu"
+    },
+    {
+      "name": "Home Budget default dates",
+      "group": "home",
+      "value": "This Month",
+      "source": "src/app/home.rs HomeState::default (budget_period)"
+    },
+    {
+      "name": "Home Uncategorized Transactions default dates",
+      "group": "home",
+      "value": "Last 90 Days",
+      "source": "src/app/home.rs HomeState::default (uncat_dates)"
+    },
+    {
+      "name": "Budgets page Back to Home",
+      "group": "home",
+      "value": "shown when opened from Home's View Budget",
+      "source": "src/app/budget.rs budget"
     }
   ]
 }

@@ -478,11 +478,6 @@ pub fn slice_color(i: usize) -> Color32 {
     C[i % C.len()]
 }
 
-/// A ring chart: one slice per value, starting at twelve o'clock.
-pub fn donut(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: &[f64]) {
-    donut_with(ui, center, outer, inner, values, None, None);
-}
-
 /// A ring chart where one slice can be chosen (drawn 6 px further out, the
 /// others faded) and one under the pointer (drawn 3 px further out).
 pub fn donut_with(ui: &egui::Ui, center: egui::Pos2, outer: f32, inner: f32, values: &[f64], chosen: Option<usize>, hovered: Option<usize>) {

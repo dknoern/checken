@@ -318,12 +318,33 @@ impl App {
                 }
             }
         }
-        // CHECKEN_HOME_DRILL=category:<name> | payee:<name> acts as a click on that
+        // CHECKEN_HOME_DRILL=category:<name> | payee:<name> | account:<name> | budget:now | month:<YYYY-MM>:income|expenses acts as a click on that
         // line of Spending by Category / Top Spending Payees (for checks).
         if let Ok(v) = std::env::var("CHECKEN_HOME_DRILL") {
             match v.split_once(':') {
                 Some(("category", c)) => app.drill_down(register::DateFilter::ThisMonth, Some(c.to_string()), None),
                 Some(("payee", p)) => app.drill_down(register::DateFilter::ThisQuarter, None, Some(p.to_string())),
+                // budget:<anything>, as a click on View Budget in the Budget card.
+                Some(("budget", _)) => {
+                    app.go(View::Budget);
+                    app.back_home = Some(None);
+                }
+                // account:<name>, as a click on that line of Account Balances.
+                Some(("account", n)) => {
+                    if let Some(id) = app.ledger.accounts.iter().find(|a| a.name == n).map(|a| a.id) {
+                        app.open_register(Some(id));
+                        app.back_home = Some(Some(id));
+                    }
+                }
+                // month:<YYYY-MM>:income|expenses, as a click on that bar of Income & Expense.
+                Some(("month", rest)) => {
+                    if let Some((m, kind)) = rest.split_once(':')
+                        && let Ok(from) = NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d")
+                    {
+                        app.drill_down(register::DateFilter::Custom(from, last_of_month(from)), None, None);
+                        app.reg_tab = if kind == "income" { register::RegTab::Income } else { register::RegTab::Spending };
+                    }
+                }
                 _ => {}
             }
         }
@@ -623,7 +644,7 @@ impl App {
         let mut open_edit: Option<u32> = None;
         let mut toggle_close: Option<u32> = None;
         let mut ask_delete: Option<u32> = None;
-        let mut bank: Option<BankAct> = None;
+        let mut acct_act: Option<AcctAct> = None;
         let mut toggle_group: Option<String> = None;
         let mut goscope: Option<Scope> = None;
         let on_register = self.view == View::Register;
@@ -694,45 +715,7 @@ impl App {
                         }
                         // Right-click, as in Quicken's sidebar.
                         let linked = self.ledger.plaid.links.get(&a.id).map(|l| l.item_id.clone());
-                        resp.context_menu(|ui| {
-                            if ui.button("Account Settings…").clicked() {
-                                open_edit = Some(a.id);
-                                ui.close();
-                            }
-                            if ui.button("Rename…").clicked() {
-                                open_edit = Some(a.id);
-                                ui.close();
-                            }
-                            ui.separator();
-                            match &linked {
-                                Some(item) => {
-                                    if ui.button("Update from Bank").clicked() {
-                                        bank = Some(BankAct::Update(item.clone()));
-                                        ui.close();
-                                    }
-                                    if ui.button("Stop Updating from Bank").on_hover_text("Keep the account and its transactions; stop downloading").clicked() {
-                                        bank = Some(BankAct::Unlink(a.id));
-                                        ui.close();
-                                    }
-                                }
-                                None => {
-                                    if ui.button("Connect to Bank (Plaid)…").on_hover_text("Download this account's transactions from the bank").clicked() {
-                                        bank = Some(BankAct::Connect(a.id));
-                                        ui.close();
-                                    }
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Hide…").on_hover_text("Keep the account and its transactions, but take it out of the list").clicked() {
-                                toggle_close = Some(a.id);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Delete…").on_hover_text("Delete the account and its transactions").clicked() {
-                                ask_delete = Some(a.id);
-                                ui.close();
-                            }
-                        });
+                        resp.context_menu(|ui| account_menu(ui, a.id, linked.as_deref(), &mut acct_act));
                     }
                 }
                 ui.add_space(8.0);
@@ -807,17 +790,9 @@ impl App {
         if ask_delete.is_some() {
             self.pending_delete_account = ask_delete;
         }
-        match bank {
-            Some(BankAct::Update(item)) => {
-                let ctx = ui.ctx().clone();
-                self.plaid_refresh(&ctx, Some(item));
-            }
-            Some(BankAct::Unlink(id)) => self.plaid_unlink(id),
-            Some(BankAct::Connect(id)) => {
-                let ctx = ui.ctx().clone();
-                self.plaid_connect(&ctx, Some(id));
-            }
-            None => {}
+        if let Some(act) = acct_act {
+            let ctx = ui.ctx().clone();
+            self.account_act(&ctx, act);
         }
         if let Some(s) = goscope {
             self.open_scope(s);
@@ -923,6 +898,77 @@ enum BankAct {
     Update(String),
     Unlink(u32),
     Connect(u32),
+}
+
+/// What a right-click on an account asked for (the sidebar, or Home's
+/// Account Balances card).
+enum AcctAct {
+    Edit(u32),
+    Bank(BankAct),
+    Hide(u32),
+    Delete(u32),
+}
+
+/// An account's right-click menu, as in Quicken's sidebar: Account Settings…,
+/// Rename…, the bank connection, Hide…, Delete…. `linked` is its Plaid item.
+fn account_menu(ui: &mut egui::Ui, id: u32, linked: Option<&str>, act: &mut Option<AcctAct>) {
+    if ui.button("Account Settings…").clicked() {
+        *act = Some(AcctAct::Edit(id));
+        ui.close();
+    }
+    if ui.button("Rename…").clicked() {
+        *act = Some(AcctAct::Edit(id));
+        ui.close();
+    }
+    ui.separator();
+    match linked {
+        Some(item) => {
+            if ui.button("Update from Bank").clicked() {
+                *act = Some(AcctAct::Bank(BankAct::Update(item.to_string())));
+                ui.close();
+            }
+            if ui.button("Stop Updating from Bank").on_hover_text("Keep the account and its transactions; stop downloading").clicked() {
+                *act = Some(AcctAct::Bank(BankAct::Unlink(id)));
+                ui.close();
+            }
+        }
+        None => {
+            if ui.button("Connect to Bank (Plaid)…").on_hover_text("Download this account's transactions from the bank").clicked() {
+                *act = Some(AcctAct::Bank(BankAct::Connect(id)));
+                ui.close();
+            }
+        }
+    }
+    ui.separator();
+    if ui.button("Hide…").on_hover_text("Keep the account and its transactions, but take it out of the list").clicked() {
+        *act = Some(AcctAct::Hide(id));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Delete…").on_hover_text("Delete the account and its transactions").clicked() {
+        *act = Some(AcctAct::Delete(id));
+        ui.close();
+    }
+}
+
+impl App {
+    /// Carries out what an account's right-click menu asked for.
+    fn account_act(&mut self, ctx: &egui::Context, act: AcctAct) {
+        match act {
+            AcctAct::Edit(id) => self.open_account_form(Some(id)),
+            AcctAct::Delete(id) => self.pending_delete_account = Some(id),
+            AcctAct::Hide(id) => {
+                if let Some(a) = self.ledger.accounts.iter_mut().find(|a| a.id == id) {
+                    a.closed = !a.closed;
+                    self.status = format!("{} is now {}.", a.name, if a.closed { "hidden" } else { "open" });
+                    self.dirty = true;
+                }
+            }
+            AcctAct::Bank(BankAct::Update(item)) => self.plaid_refresh(ctx, Some(item)),
+            AcctAct::Bank(BankAct::Unlink(id)) => self.plaid_unlink(id),
+            AcctAct::Bank(BankAct::Connect(id)) => self.plaid_connect(ctx, Some(id)),
+        }
+    }
 }
 
 fn heading_row(ui: &mut egui::Ui, name: &str, total: Option<f64>, open: Option<bool>, selected: bool) -> (egui::Response, bool) {
