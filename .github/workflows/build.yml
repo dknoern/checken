@@ -81,7 +81,10 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/certificate.p12"
 
+      # Backstop: the script waits at most 30 minutes for Apple's notarization,
+      # plus the time to compile for both kinds of Mac.
       - name: Build, sign and package
+        timeout-minutes: 60
         env:
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}

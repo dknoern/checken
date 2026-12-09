@@ -24,6 +24,8 @@
 # or
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD  (an app-specific password
 #                           from account.apple.com)
+# NOTARY_TIMEOUT caps the wait for Apple's answer (default 30m; notarytool
+# format such as 45m or 2h).
 # The app is then signed with the hardened runtime and a secure timestamp,
 # the .dmg is signed, sent to Apple to be notarized, and the ticket is stapled
 # to it, so it opens without a warning even offline.
@@ -122,11 +124,28 @@ if [ -n "$IDENTITY" ]; then
     NOTARY=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
   fi
   if [ ${#NOTARY[@]} -gt 0 ]; then
-    echo "==> Sending $NAME.dmg to Apple to be notarized (a few minutes)…"
-    RESULT="$(xcrun notarytool submit "$DMG" "${NOTARY[@]}" --wait --output-format json)"
+    # Waits at most NOTARY_TIMEOUT (default 30m) for Apple's answer. A first
+    # submission from a new account can sit "In Progress" for hours; Apple
+    # carries on after we stop waiting, so the signed .dmg is kept.
+    WAIT="${NOTARY_TIMEOUT:-30m}"
+    echo "==> Sending $NAME.dmg to Apple to be notarized (waiting up to $WAIT)…"
+    SUBMIT_STATUS=0
+    RESULT="$(xcrun notarytool submit "$DMG" "${NOTARY[@]}" --wait --timeout "$WAIT" --output-format json)" || SUBMIT_STATUS=$?
     echo "$RESULT"
+    ID="$(echo "$RESULT" | sed -nE 's/.*"id":"([^"]+)".*/\1/p')"
+    if ! echo "$RESULT" | grep -q '"status":"Accepted"' && ! echo "$RESULT" | grep -qE '"status":"(Invalid|Rejected)"' && [ -n "$ID" ]; then
+      MSG="Apple hasn't finished notarizing $NAME.dmg after $WAIT (submission $ID). It carries on at Apple's end."
+      echo "::warning::$MSG" >&2
+      echo "$MSG" >&2
+      echo "Check it with:  xcrun notarytool info $ID <your sign-in details>" >&2
+      echo "When it says Accepted, the .dmg kept here opens normally on Macs that are online;" >&2
+      echo "run  xcrun stapler staple \"$DMG\"  to make it open offline too (no rebuild needed)." >&2
+      echo
+      echo "Done (signed, notarization still pending): $DMG"
+      exit 0
+    fi
     if ! echo "$RESULT" | grep -q '"status":"Accepted"'; then
-      ID="$(echo "$RESULT" | sed -nE 's/.*"id":"([^"]+)".*/\1/p')"
+      [ "$SUBMIT_STATUS" -ne 0 ] && echo "notarytool stopped with status $SUBMIT_STATUS." >&2
       [ -n "$ID" ] && xcrun notarytool log "$ID" "${NOTARY[@]}" || true
       echo "Apple did not accept $NAME.dmg (see the log above)." >&2
       exit 1
