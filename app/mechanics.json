@@ -427,6 +427,30 @@
       "group": "home",
       "value": "shown when opened from Home's View Budget",
       "source": "src/app/budget.rs budget"
+    },
+    {
+      "name": "Report Transactions list starting height (points)",
+      "group": "reports",
+      "value": 280,
+      "source": "src/app/reports.rs LIST_H"
+    },
+    {
+      "name": "Report Transactions list height range (points)",
+      "group": "reports",
+      "value": "120 to 2000",
+      "source": "src/app/reports.rs LIST_MIN_H, LIST_MAX_H"
+    },
+    {
+      "name": "Report Details line click",
+      "group": "reports",
+      "value": "Category or month line opens All Transactions (Transactions tab, Custom Dates) with Back to <report>",
+      "source": "src/app/reports.rs open_row_link"
+    },
+    {
+      "name": "Report Show in Register back link",
+      "group": "reports",
+      "value": "Back to <report name>",
+      "source": "src/app/register.rs back_report"
     }
   ]
 }

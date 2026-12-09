@@ -100,6 +100,9 @@ struct App {
     /// The chart bar picked in an open report (for those dates), whose
     /// transactions are listed under the chart.
     report_pick: Option<(library::ReportKey, Period, reports::ChartPick)>,
+    /// The height of a report's Transactions list, set by dragging its edges
+    /// (CHECKEN_REPORT_LIST_H=<points> sets it for checks).
+    report_list_h: f32,
     report_search: String,
     report_editor: Option<library::ReportEditor>,
     report_confirm_delete: bool,
@@ -117,6 +120,9 @@ struct App {
     /// (the register it opened: an account, or None for All Transactions; it
     /// goes when the register shows anything else).
     back_home: Option<Option<u32>>,
+    /// With back_home: the register was opened from a report (its name), so
+    /// the link reads "Back to <report>" and returns to it instead.
+    back_report: Option<String>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -226,6 +232,7 @@ impl App {
             // CHECKEN_REPORT_SORT=<column number>[-up|-down] sorts the open report (for checks).
             report_sort: None,
             report_pick: None,
+            report_list_h: std::env::var("CHECKEN_REPORT_LIST_H").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(reports::LIST_H).clamp(reports::LIST_MIN_H, reports::LIST_MAX_H),
             report_search: String::new(),
             report_editor: None,
             report_confirm_delete: false,
@@ -241,6 +248,7 @@ impl App {
                 None
             },
             back_home: None,
+            back_report: None,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -361,6 +369,7 @@ impl App {
             self.form = None;
             self.confirm_delete = false;
             self.back_home = None;
+            self.back_report = None;
         }
     }
 
@@ -368,6 +377,7 @@ impl App {
     fn open_register(&mut self, account: Option<u32>) {
         self.view = View::Register;
         self.back_home = None;
+        self.back_report = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -383,6 +393,7 @@ impl App {
     fn open_scope(&mut self, scope: Scope) {
         self.view = View::Register;
         self.back_home = None;
+        self.back_report = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);
@@ -1292,6 +1303,11 @@ pub fn run() -> eframe::Result {
                         if let Ok(col) = col.parse::<usize>() {
                             app.report_sort = Some((key, col, dir != Some("up")));
                         }
+                    }
+                    // CHECKEN_REPORT_DRILL=<category> | <YYYY-MM> opens a Details line's
+                    // transactions, as clicking it does (for checks).
+                    if let Ok(v) = std::env::var("CHECKEN_REPORT_DRILL") {
+                        app.drill_report_line(key, &v);
                     }
                 }
                 Ok("new") => app.new_report(),

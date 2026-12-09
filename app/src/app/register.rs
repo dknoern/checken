@@ -397,10 +397,18 @@ impl App {
             }
         };
         // Opened from Home (a transaction, category or payee): a way back, above the title.
+        // Opened from a report (Show in Register, a Details line): back to that report.
         if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
-            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Home").size(14.0).color(ACCENT)).frame(false));
-            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Home screen, with this transaction highlighted").clicked() {
-                self.back_to_home();
+            if let Some(name) = self.back_report.clone() {
+                let back = ui.add(egui::Button::new(RichText::new(format!("‹  Back to {name}")).size(14.0).color(ACCENT)).frame(false));
+                if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the report").clicked() {
+                    self.go(View::Reports);
+                }
+            } else {
+                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Home").size(14.0).color(ACCENT)).frame(false));
+                if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Home screen, with this transaction highlighted").clicked() {
+                    self.back_to_home();
+                }
             }
             ui.add_space(-2.0);
         }

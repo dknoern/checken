@@ -356,6 +356,7 @@ impl App {
         self.cat_filter = category.filter(|_| !other);
         self.search = payee.unwrap_or_default();
         self.back_home = Some(None);
+        self.back_report = None;
     }
 
     /// Opens a transaction picked on the dashboard in its account's register,

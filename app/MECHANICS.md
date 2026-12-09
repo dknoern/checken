@@ -407,7 +407,15 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   blue.
 - Under the chart a "Transactions: <what was picked>" panel lists the transactions behind it,
   newest first: Date, Payee, Category ("Split" for a split), Account, Amount, with the dates, the
-  count and their total above. It scrolls past 280 points and is scrolled into view on a click.
+  count and their total above. It is 280 points tall to start (or as many lines as there are, when
+  fewer) and scrolls past that; it is scrolled into view on a click. It always keeps that height,
+  even near the bottom of the window.
+  - Resizing: a thin rule runs along the list's top and bottom edges. Under the pointer it turns blue
+    and thicker, a floating grip (a white pill with three lines) follows the pointer along it, and
+    the cursor becomes an up-down arrow. Dragging the bottom edge down (or the top edge up) makes
+    the list taller, the other way shorter, from 120 to 2000 points; a double-click puts back 280.
+    The height is kept for every report until Checken quits. Only the height changes: the panel
+    already fills the page's width. Check hook: CHECKEN_REPORT_LIST_H=<points>.
   - A category: every transaction in the report's dates with a part in that category or one of
     its subcategories (a split counts only those parts); transfers and income left out.
   - Income / Expenses for a month: that whole calendar month's income-category (or
@@ -416,9 +424,21 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     the person's own accounts.
 - Clicking the picked bar again, or Clear, lets it go; changing the dates or opening another
   report does too. Show in Register opens All Transactions with those dates as Custom Dates and
-  the category (or the Income / Spending tab for a month's income or expenses).
+  the category (or the Income / Spending tab for a month's income or expenses), with a
+  "‹ Back to <report name>" link above its title that returns to the report as it was (same dates,
+  same picked bar).
+- Details lines: every line that stands for transactions takes a click (totals don't). Under the
+  pointer its first cell turns blue and underlined, with a hand and the tip "Show these
+  transactions"; a note under the panel title says "Click a line to see its transactions."
+  - A category line (Spending, Budget vs. Actual; Uncategorized too): All Transactions,
+    Transactions tab, the report's dates as Custom Dates, that category (its subcategories included).
+  - A month line (Income vs. Expense) or month-end line (Net Worth): All Transactions,
+    Transactions tab, that month's days within the report's dates.
+  Each has the same "‹ Back to <report name>" link. Leaving the register any other way drops it.
 - Check hooks: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_BUILTIN=<0..7>
-  CHECKEN_REPORT_PICK=<category>|<YYYY-MM>[:<0 income, 1 expenses>].
+  CHECKEN_REPORT_PICK=<category>|<YYYY-MM>[:<0 income, 1 expenses>];
+  CHECKEN_REPORT_DRILL=<category>|<YYYY-MM> (a Details line as if clicked);
+  CHECKEN_REPORT_SCROLL=<points> (scrolls the report down).
 
 ## Date range pull-downs (register Dates, report Date range, report editor, Home Recent Transactions)
 

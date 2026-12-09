@@ -123,6 +123,17 @@ pub(super) struct Table {
     pub(super) bold: Vec<usize>,
     /// Total rows: they stay where they are when the table is sorted.
     pub(super) fixed: Vec<usize>,
+    /// What each row's transactions are, when clicking it opens them (None for totals).
+    pub(super) links: Vec<Option<RowLink>>,
+}
+
+/// The transactions a Details row stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum RowLink {
+    /// A category (its subcategories included) over the report's dates.
+    Category(String),
+    /// Every transaction in the month starting on this day.
+    Month(NaiveDate),
 }
 
 /// What a cell holds, for sorting: amounts and percents as numbers, dates
@@ -166,14 +177,21 @@ impl SortKey {
 
 impl Table {
     fn new(header: &[&str]) -> Table {
-        Table { header: header.iter().map(|s| s.to_string()).collect(), rows: Vec::new(), bold: Vec::new(), fixed: Vec::new() }
+        Table { header: header.iter().map(|s| s.to_string()).collect(), rows: Vec::new(), bold: Vec::new(), fixed: Vec::new(), links: Vec::new() }
     }
     fn push(&mut self, row: Vec<String>) {
         self.rows.push(row);
+        self.links.push(None);
     }
     fn push_bold(&mut self, row: Vec<String>) {
         self.bold.push(self.rows.len());
-        self.rows.push(row);
+        self.push(row);
+    }
+    /// Lets the last row added open its transactions.
+    fn link_last(&mut self, link: RowLink) {
+        if let Some(l) = self.links.last_mut() {
+            *l = Some(link);
+        }
     }
     /// A total: bold, and it keeps its place when the table is sorted.
     fn push_total(&mut self, row: Vec<String>) {
@@ -256,13 +274,20 @@ impl Table {
             bold: self.bold.iter().map(|&b| pos(b)).collect(),
             fixed: self.fixed.iter().map(|&f| pos(f)).collect(),
             rows: order.iter().map(|&o| self.rows[o].clone()).collect(),
+            links: order.iter().map(|&o| self.links.get(o).cloned().flatten()).collect(),
             header: self.header,
         }
     }
 
-    /// Draws the table; its headings sort it. Returns the heading clicked.
-    fn show(&self, ui: &mut egui::Ui, id: &str, sort: Option<(usize, bool)>, picked: Option<&str>) -> Option<usize> {
+    /// Draws the table; its headings sort it and a linked row opens its
+    /// transactions. Returns the heading clicked and the row clicked.
+    fn show(&self, ui: &mut egui::Ui, id: &str, sort: Option<(usize, bool)>, picked: Option<&str>) -> (Option<usize>, Option<RowLink>) {
         let mut clicked = None;
+        let mut opened = None;
+        // The row under the pointer last frame, drawn highlighted.
+        let hover_id = ui.make_persistent_id((id, "hover_row"));
+        let hover_row: Option<usize> = ui.data(|d| d.get_temp(hover_id));
+        let mut hovered_now = None;
         let grid = egui::Grid::new(id).num_columns(self.header.len()).spacing([32.0, 6.0]).striped(true);
         grid.min_col_width(90.0).show(ui, |ui| {
             for (j, h) in self.header.iter().enumerate() {
@@ -290,6 +315,8 @@ impl Table {
                 let bold = self.bold.contains(&i);
                 // The row behind the chart's picked bar reads in blue.
                 let hit = picked.is_some_and(|p| row.first().is_some_and(|c| c.trim() == p));
+                let link = self.links.get(i).cloned().flatten();
+                let lit = link.is_some() && hover_row == Some(i);
                 for (j, cell) in row.iter().enumerate() {
                     let mut text = RichText::new(cell);
                     if bold || hit {
@@ -297,15 +324,73 @@ impl Table {
                     }
                     if j > 0 && cell.starts_with('-') {
                         text = text.color(RED);
-                    } else if hit {
+                    } else if hit || (lit && j == 0) {
                         text = text.color(ACCENT);
                     }
-                    ui.label(text);
+                    if lit && j == 0 {
+                        text = text.underline();
+                    }
+                    let label = egui::Label::new(text).selectable(false);
+                    if link.is_some() {
+                        let r = ui.add(label.sense(Sense::click()));
+                        if r.hovered() {
+                            hovered_now = Some(i);
+                        }
+                        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show these transactions");
+                        if r.clicked() {
+                            opened = link.clone();
+                        }
+                    } else {
+                        ui.add(label);
+                    }
                 }
                 ui.end_row();
             }
         });
-        clicked
+        if hovered_now != hover_row {
+            ui.data_mut(|d| match hovered_now {
+                Some(i) => {
+                    d.insert_temp(hover_id, i);
+                }
+                None => d.remove::<usize>(hover_id),
+            });
+            ui.ctx().request_repaint();
+        }
+        (clicked, opened)
+    }
+}
+
+/// The Transactions list's usual height, and how small and tall it may be dragged.
+pub(super) const LIST_H: f32 = 280.0;
+pub(super) const LIST_MIN_H: f32 = 120.0;
+pub(super) const LIST_MAX_H: f32 = 2000.0;
+
+/// A strip along one edge of a list that resizes it: under the pointer a
+/// floating grip shows and the cursor turns to an up-down arrow; dragging
+/// changes `h` (`sign` 1 for the bottom edge, -1 for the top, which grows
+/// the list as it's dragged up). A double-click puts the usual height back.
+fn list_grip(ui: &mut egui::Ui, h: &mut f32, sign: f32) {
+    let (strip, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    let p = ui.painter();
+    let y = strip.center().y;
+    p.hline(strip.x_range(), y, Stroke::new(if active { 2.0 } else { 1.0 }, if active { ACCENT } else { Color32::from_gray(225) }));
+    if active {
+        // The grip floats where the pointer is along the edge.
+        let x = resp.interact_pointer_pos().or(resp.hover_pos()).map_or(strip.center().x, |pt| pt.x).clamp(strip.left() + 24.0, strip.right() - 24.0);
+        let pill = egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 14.0));
+        p.rect(pill, 7.0, Color32::WHITE, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        for dy in [-3.0, 0.0, 3.0] {
+            p.hline(pill.center().x - 9.0..=pill.center().x + 9.0, pill.center().y + dy, Stroke::new(1.2, ACCENT));
+        }
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to make the list taller or shorter; double-click for the usual height");
+    if resp.dragged() {
+        *h = (*h + sign * resp.drag_delta().y).clamp(LIST_MIN_H, LIST_MAX_H);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if resp.double_clicked() {
+        *h = LIST_H;
     }
 }
 
@@ -417,7 +502,12 @@ impl App {
         ui.add_space(8.0);
         // The picked bar belongs to this report and these dates only.
         let pick = self.report_pick.clone().filter(|(k, p, _)| *k == key && *p == self.period).map(|(_, _, c)| c);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // CHECKEN_REPORT_SCROLL=<points> scrolls the report down (for checks of its lower panels).
+        if let Some(y) = std::env::var("CHECKEN_REPORT_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show(ui, |ui| {
             let mut clicked_bar: Option<ChartPick> = None;
             panel(ui, entry.kind.title(), |ui| clicked_bar = self.report_chart(ui, from, to, pick.as_ref()));
             let just_picked = clicked_bar.is_some();
@@ -428,7 +518,7 @@ impl App {
             let pick = self.report_pick.clone().filter(|(k, p, _)| *k == key && *p == self.period).map(|(_, _, c)| c);
             if let Some(c) = &pick {
                 ui.add_space(12.0);
-                let r = ui.scope(|ui| self.picked_transactions(ui, c, from, to)).response.rect;
+                let r = ui.scope(|ui| self.picked_transactions(ui, c, from, to, &entry.name)).response.rect;
                 // A long chart (Budget vs. Actual) would leave the list out of sight.
                 if just_picked {
                     ui.scroll_to_rect(r, None);
@@ -437,8 +527,16 @@ impl App {
             ui.add_space(12.0);
             let sort = self.report_sort.filter(|s| s.0 == key).map(|s| (s.1, s.2));
             let mut clicked = None;
+            let mut opened = None;
             let row_name = pick.as_ref().map(|c| self.pick_row_name(c));
-            panel(ui, "Details", |ui| clicked = table.show(ui, "report_table", sort, row_name.as_deref()));
+            panel(ui, "Details", |ui| {
+                ui.label(RichText::new("Click a line to see its transactions.").size(12.5).color(MUTED));
+                ui.add_space(2.0);
+                (clicked, opened) = table.show(ui, "report_table", sort, row_name.as_deref());
+            });
+            if let Some(link) = opened {
+                self.open_row_link(link, from, to, &entry.name);
+            }
             // A heading sorts (names A–Z, amounts largest first), again reverses,
             // a third time goes back to the report's own order.
             if let Some(col) = clicked {
@@ -553,7 +651,7 @@ impl App {
 
     /// The panel listing a picked bar's transactions, with Show in Register
     /// and a way to let the bar go.
-    fn picked_transactions(&mut self, ui: &mut egui::Ui, pick: &ChartPick, from: NaiveDate, to: NaiveDate) {
+    fn picked_transactions(&mut self, ui: &mut egui::Ui, pick: &ChartPick, from: NaiveDate, to: NaiveDate, report_name: &str) {
         let (title, a, b, lines) = self.picked_lines(pick, from, to);
         let total: f64 = lines.iter().map(|l| l.1).sum();
         let rows: Vec<(NaiveDate, String, String, String, f64)> = lines
@@ -583,7 +681,10 @@ impl App {
                 ui.label(RichText::new("No transactions.").color(MUTED));
                 return;
             }
-            egui::ScrollArea::vertical().id_salt("picked_lines").max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
+            // Its height follows the grips on its top and bottom edges.
+            let mut h = self.report_list_h;
+            list_grip(ui, &mut h, -1.0);
+            egui::ScrollArea::vertical().id_salt("picked_lines").max_height(h).min_scrolled_height(h).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("picked_grid").num_columns(5).spacing([28.0, 6.0]).striped(true).min_col_width(80.0).show(ui, |ui| {
                     for h in ["Date", "Payee", "Category", "Account", "Amount"] {
                         ui.label(RichText::new(h).strong().color(Color32::from_gray(70)));
@@ -600,6 +701,8 @@ impl App {
                     }
                 });
             });
+            list_grip(ui, &mut h, 1.0);
+            self.report_list_h = h;
         });
         if clear {
             self.report_pick = None;
@@ -613,8 +716,36 @@ impl App {
             };
             self.drill_down(register::DateFilter::Custom(a, b), cat, None);
             self.reg_tab = tab;
-            self.back_home = None;
+            // "‹ Back to <report>" over the register returns here.
+            self.back_report = Some(report_name.to_string());
         }
+    }
+
+    /// For the CHECKEN_REPORT_DRILL check hook: a Details line of the open
+    /// report (a category, or a month as YYYY-MM) as if clicked.
+    pub(super) fn drill_report_line(&mut self, key: library::ReportKey, v: &str) {
+        let Some(entry) = self.report_entry(key) else { return };
+        self.report = entry.kind;
+        let (from, to) = self.period.range(&self.ledger);
+        let link = match NaiveDate::parse_from_str(&format!("{v}-01"), "%Y-%m-%d") {
+            Ok(m) => RowLink::Month(m),
+            Err(_) => RowLink::Category(v.to_string()),
+        };
+        self.open_row_link(link, from, to, &entry.name);
+    }
+
+    /// A Details line clicked: its transactions in All Transactions, with a
+    /// link back to the report.
+    fn open_row_link(&mut self, link: RowLink, from: NaiveDate, to: NaiveDate, report_name: &str) {
+        match link {
+            RowLink::Category(c) => self.drill_down(register::DateFilter::Custom(from, to), Some(c), None),
+            RowLink::Month(m) => {
+                let (a, b) = (m.max(from), last_of_month(m).min(to));
+                self.drill_down(register::DateFilter::Custom(a, b), None, None);
+            }
+        }
+        self.reg_tab = register::RegTab::Transactions;
+        self.back_report = Some(report_name.to_string());
     }
 
     fn month_totals(&self, m: NaiveDate) -> (f64, f64) {
@@ -647,6 +778,7 @@ impl App {
                 } else {
                     t.push(row);
                 }
+                t.link_last(RowLink::Category(c.name.clone()));
             }
             t.push_total(vec![title.into(), money(tb), money(ta), money(tb - ta), pct(ta, tb)]);
         }
@@ -677,10 +809,13 @@ impl App {
                 let name = if c.is_empty() { "Uncategorized".to_string() } else { tree_label(&c) };
                 let row = vec![name, money(v), pct(v, total), money(v / months)];
                 let kids = if c.is_empty() { Vec::new() } else { children(Some(&c)) };
+                let link = RowLink::Category(if c.is_empty() { "Uncategorized".into() } else { c.clone() });
                 if kids.is_empty() {
                     t.push(row);
+                    t.link_last(link);
                 } else {
                     t.push_bold(row);
+                    t.link_last(link);
                     walk(t, children, Some(&c), total, months);
                 }
             }
@@ -698,6 +833,7 @@ impl App {
             ti += i;
             te += e;
             t.push(vec![m.format("%B %Y").to_string(), money(i), money(e), money(i - e), pct(i - e, i)]);
+            t.link_last(RowLink::Month(m));
         }
         t.push_total(vec!["Total".into(), money(ti), money(te), money(ti - te), pct(ti - te, ti)]);
         t
@@ -716,6 +852,7 @@ impl App {
             let nw = assets + debts;
             let change = prev.map(|p| signed_money(nw - p)).unwrap_or_default();
             t.push(vec![fmt_date(d), money(assets), money(debts), money(nw), change]);
+            t.link_last(RowLink::Month(m));
             prev = Some(nw);
         }
         t
@@ -920,13 +1057,13 @@ mod tests {
         t.push(s(&["Dining", "$80.00", "120%"]));
         t.push_total(s(&["Total expenses", "$2,030.00", "75%"]));
 
-        let by_budget = Table { header: t.header.clone(), rows: t.rows.clone(), bold: t.bold.clone(), fixed: t.fixed.clone() }.sorted(1, true);
+        let by_budget = Table { header: t.header.clone(), rows: t.rows.clone(), bold: t.bold.clone(), fixed: t.fixed.clone(), links: t.links.clone() }.sorted(1, true);
         let names: Vec<&str> = by_budget.rows.iter().map(|r| r[0].trim()).collect();
         assert_eq!(names, ["Salary", "Total income", "Rent", "Auto", "Insurance", "Fuel", "Dining", "Total expenses"]);
         assert_eq!(by_budget.bold, [1, 3, 7], "Auto and the totals stay bold where they went");
 
         // Blanks ("—") go last either way.
-        let by_used = Table { header: t.header.clone(), rows: t.rows.clone(), bold: t.bold.clone(), fixed: t.fixed.clone() }.sorted(2, false);
+        let by_used = Table { header: t.header.clone(), rows: t.rows.clone(), bold: t.bold.clone(), fixed: t.fixed.clone(), links: t.links.clone() }.sorted(2, false);
         let names: Vec<&str> = by_used.rows.iter().map(|r| r[0].trim()).collect();
         assert_eq!(names, ["Salary", "Total income", "Auto", "Fuel", "Insurance", "Rent", "Dining", "Total expenses"]);
 
