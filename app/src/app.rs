@@ -131,6 +131,10 @@ struct App {
     /// With back_home: a transaction opened from the Subscriptions tab, and the
     /// accounts that tab showed (an account, or a heading), to go back to.
     back_subs: Option<(Option<u32>, Option<Scope>)>,
+    /// The Transactions tab showing one subscription's transactions only:
+    /// (the service's name, its transaction ids). Clear Filters, its ✕ or
+    /// another register lets it go.
+    svc_filter: Option<(String, BTreeSet<u64>)>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -289,6 +293,7 @@ impl App {
             back_home: None,
             back_report: None,
             back_subs: None,
+            svc_filter: None,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -412,8 +417,8 @@ impl App {
             self.confirm_delete = false;
             self.back_home = None;
             self.back_report = None;
-        self.back_subs = None;
             self.back_subs = None;
+            self.svc_filter = None;
         }
     }
 
@@ -426,6 +431,7 @@ impl App {
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
+            self.svc_filter = None;
             self.selected = None;
             self.form = None;
             self.cat_filter = None;
@@ -443,6 +449,7 @@ impl App {
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);
+            self.svc_filter = None;
             self.selected = None;
             self.form = None;
             self.cat_filter = None;

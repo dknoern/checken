@@ -277,6 +277,7 @@ impl App {
             || self.cat_filter.is_some()
             || !self.search.trim().is_empty()
             || (self.acct_filter.is_none() && self.scope.is_some())
+            || self.svc_filter.is_some()
     }
 
     /// Whether the open tab's Category pull-down lists this category: every
@@ -326,6 +327,7 @@ impl App {
                 });
             tab_ok
                 && cat_ok
+                && self.svc_filter.as_ref().is_none_or(|(_, ids)| ids.contains(&t.id))
                 && self.date_filter.keeps(t.date)
                 && self.status_filter.keeps(t.cleared)
                 && (needle.is_empty()
@@ -513,12 +515,33 @@ impl App {
                     ui.add(egui::Label::new(count).extend());
                 });
             });
+            // One subscription's transactions, picked on the Subscriptions tab.
+            if self.reg_tab != RegTab::Subscriptions
+                && let Some((name, _)) = &self.svc_filter
+            {
+                let name = name.clone();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Only the {name} subscription")).strong().color(NAVY));
+                    if ui.small_button("Show All Payees").on_hover_text("Show every transaction again (the dates stay)").clicked() {
+                        self.svc_filter = None;
+                    }
+                    ui.add_space(10.0);
+                    let back = ui.add(egui::Button::new(RichText::new("‹  Back to Subscriptions").color(ACCENT)).frame(false));
+                    if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Subscriptions tab, as you left it").clicked() {
+                        self.svc_filter = None;
+                        self.date_filter = DateFilter::All;
+                        self.reg_tab = RegTab::Subscriptions;
+                    }
+                });
+            }
         });
         if clear {
             self.date_filter = DateFilter::All;
             self.status_filter = StatusFilter::Any;
             self.search.clear();
             self.cat_filter = None;
+            self.svc_filter = None;
             // A group of accounts ("All Banking Accounts") goes back to All Accounts;
             // a single account's register stays that account's.
             if self.acct_filter.is_none() {

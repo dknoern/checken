@@ -489,6 +489,12 @@
       "source": "src/app/subs.rs SubsAct::OpenTxn; src/app/register.rs back_subs"
     },
     {
+      "name": "Subscriptions show in Transactions",
+      "group": "subscriptions",
+      "value": "Double-click a service (or its panel button / right-click item): Transactions tab, same accounts, the year's dates, only that service's transactions",
+      "source": "src/app/subs.rs SubsAct::ShowInRegister; src/app/register.rs svc_filter"
+    },
+    {
       "name": "Subscriptions other payees listed",
       "group": "subscriptions",
       "value": "First 100, then 100 more per 'Show more' click",

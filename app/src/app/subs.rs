@@ -35,6 +35,8 @@ pub struct SubsState {
     pub reveal: bool,
     /// For checks: open the picked service's newest transaction at start.
     pub open_first: bool,
+    /// For checks: show the picked service in the Transactions tab at start.
+    pub show_first: bool,
     /// How many of the other payees are listed (more on request: thousands
     /// of payees would make every frame slow).
     pub others_shown: usize,
@@ -60,6 +62,7 @@ impl Default for SubsState {
             payee_sort: (2, true),
             reveal: false,
             open_first: false,
+            show_first: false,
             others_shown: OTHERS_PAGE,
             cache: None,
             years_cache: None,
@@ -98,6 +101,8 @@ impl SubsState {
             s.payee_sort = x;
         }
         s.open_first = std::env::var("CHECKEN_SUBS_OPEN").as_deref() == Ok("1");
+        // CHECKEN_SUBS_SHOW=1 shows the picked service's transactions in the Transactions tab.
+        s.show_first = std::env::var("CHECKEN_SUBS_SHOW").as_deref() == Ok("1");
         s
     }
 }
@@ -539,6 +544,11 @@ impl App {
         {
             act = Some(SubsAct::OpenTxn(l.1, self.ledger.transactions[l.0].id));
         }
+        if std::mem::take(&mut self.subs.show_first)
+            && let Some(k) = self.subs.picked.clone()
+        {
+            act = Some(SubsAct::ShowInRegister(k));
+        }
 
         egui::ScrollArea::vertical().id_salt("subs_scroll").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(6.0);
@@ -602,9 +612,13 @@ impl App {
                 };
                 p.rect_filled(r, 0.0, bg);
                 cols.row(p, r, s, picked);
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show its transactions (right-click for more)");
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click to show its transactions below; double-click to see them in the Transactions tab (right-click for more)");
                 resp.context_menu(|ui| service_menu(ui, s, &all, &mut act));
-                if resp.clicked() {
+                if resp.double_clicked() {
+                    act = Some(SubsAct::ShowInRegister(s.key.clone()));
+                } else if resp.clicked() {
                     act = Some(SubsAct::Pick(if picked { None } else { Some(s.key.clone()) }));
                 }
             }
@@ -709,7 +723,10 @@ impl App {
                 parts.push(format!("net {}", money(s.total)));
                 parts.push(s.cadence.label());
                 ui.label(RichText::new(parts.join("  ·  ")).color(MUTED));
-                right_or_after(ui, 330.0, |ui| {
+                right_or_after(ui, 500.0, |ui| {
+                    if ui.button("Show in Transactions ›").on_hover_text("See these transactions in the Transactions tab").clicked() {
+                        *act = Some(SubsAct::ShowInRegister(s.key.clone()));
+                    }
                     if s.counted {
                         if ui.button("Don't count it").on_hover_text("Leave this service out of the summary").clicked() {
                             *act = Some(SubsAct::Exclude(s.key.clone()));
@@ -895,6 +912,24 @@ impl App {
                 self.home.picked = None;
                 self.back_subs = Some(back);
             }
+            SubsAct::ShowInRegister(k) => {
+                // The same accounts, the Transactions tab, the year shown here, and
+                // only this service's charges and refunds.
+                let year = self.subs.year.unwrap_or(today().year());
+                let (from, to, _) = year_span(year);
+                let found = self.subscription_services_cached(year).iter().find(|s| s.key == k).map(|s| (s.name.clone(), s.lines.iter().map(|l| self.ledger.transactions[l.0].id).collect::<BTreeSet<u64>>()));
+                if let Some(f) = found {
+                    self.svc_filter = Some(f);
+                    self.subs.picked = Some(k);
+                    self.reg_tab = super::register::RegTab::Transactions;
+                    self.date_filter = super::register::DateFilter::Custom(from, to);
+                    self.status_filter = super::register::StatusFilter::Any;
+                    self.cat_filter = None;
+                    self.search = String::new();
+                    self.selected = None;
+                    self.form = None;
+                }
+            }
             SubsAct::Reveal(k) => {
                 let again = self.subs.picked.as_ref() == Some(&k);
                 self.subs.picked = if again { None } else { Some(k) };
@@ -932,12 +967,18 @@ enum SubsAct {
     OpenTxn(u32, u64),
     /// Show a payee's transactions from the lists below (scrolled into view).
     Reveal(String),
+    /// Show a service's transactions in the year shown on the Transactions tab.
+    ShowInRegister(String),
 }
 
 /// A service's right-click menu.
 fn service_menu(ui: &mut egui::Ui, s: &Service, all: &[Service], act: &mut Option<SubsAct>) {
     if ui.button("Show Transactions").clicked() {
         *act = Some(SubsAct::Pick(Some(s.key.clone())));
+        ui.close();
+    }
+    if ui.button("Show in Transactions Tab").clicked() {
+        *act = Some(SubsAct::ShowInRegister(s.key.clone()));
         ui.close();
     }
     if ui.button("Rename…").clicked() {

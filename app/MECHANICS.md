@@ -411,6 +411,14 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     pointer) opens it selected in its account's register, with "‹ Back to Subscriptions" above
     the title. That link goes back to the Subscriptions tab with the accounts it showed (an
     account, a heading or All Accounts), the year, ranking and picked service as they were.
+- Show in Transactions: double-clicking a service line, "Show in Transactions ›" in its panel, or
+  "Show in Transactions Tab" in its right-click menu switches to the Transactions tab with the same
+  accounts, Custom Dates set to the year shown (Jan 1 to today, or to Dec 31 for a past year) and
+  only that service's charges and refunds (all its descriptions). A line under the filters reads
+  "Only the <service> subscription" with Show All Payees (drops just that filter) and "‹ Back to
+  Subscriptions" (drops it, sets All Dates, opens the Subscriptions tab as it was). Clear Filters
+  drops it too, and so does opening another account or heading. Changing the dates keeps it, so
+  All Dates shows the service's charges in every year.
 - Corrections (kept in the data file, so they last):
   - Rename… (panel or right-click): a name field; Save or Enter keeps it, an empty name goes back to
     the found one, Cancel leaves it.
@@ -443,7 +451,8 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   CHECKEN_SUBS_SORT=<name|total|estimate>[-up|-down]; CHECKEN_SUBS_PICK=<service name>;
   CHECKEN_SUBS_OTHERS=1 (opens the other payees); CHECKEN_SUBS_LINE_SORT=<0 Date..4 Amount>[-up|-down];
   CHECKEN_SUBS_PAYEE_SORT=<0 Payee|1 Billed|2 total>[-up|-down]; CHECKEN_SUBS_OPEN=1 (opens the
-  picked service's newest transaction in its register); CHECKEN_SAMPLE_GROW=<n> (screenshot runs
+  picked service's newest transaction in its register); CHECKEN_SUBS_SHOW=1 (shows the picked
+  service in the Transactions tab); CHECKEN_SAMPLE_GROW=<n> (screenshot runs
   only) adds n copies of the transactions, spread over the years, a third with payees of their own,
   to check a big ledger.
 
