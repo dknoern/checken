@@ -489,6 +489,24 @@
       "source": "src/app/subs.rs SubsAct::OpenTxn; src/app/register.rs back_subs"
     },
     {
+      "name": "Subscriptions other payees listed",
+      "group": "subscriptions",
+      "value": "First 100, then 100 more per 'Show more' click",
+      "source": "src/app/subs.rs OTHERS_PAGE, SubsState::others_shown"
+    },
+    {
+      "name": "Subscriptions recount",
+      "group": "subscriptions",
+      "value": "Services and years cached; recounted only when transactions, accounts shown, corrections, year or day change",
+      "source": "src/app/subs.rs subs_fingerprint, subscription_services_cached"
+    },
+    {
+      "name": "Subscriptions refunds display",
+      "group": "subscriptions",
+      "value": "Second line under the charge count: '+n refund(s)'",
+      "source": "src/app/subs.rs SubsCols::row"
+    },
+    {
       "name": "QXF import",
       "group": "import",
       "value": "Not imported: Quicken encrypts QXF files; a window explains and points to File > Export > Register Transactions to CSV File then Import > Quicken CSV File",

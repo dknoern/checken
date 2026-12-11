@@ -179,6 +179,27 @@ impl App {
         if shot.is_some() && std::env::var("CHECKEN_SAMPLE").as_deref() == Ok("1") {
             ledger = Ledger::sample();
         }
+        // CHECKEN_SAMPLE_GROW=<n> adds n copies of the transactions, spread back
+        // over the years and many with payees of their own, to check how the
+        // screens cope with a big ledger (screenshot runs only; never saved).
+        if shot.is_some()
+            && let Some(n) = std::env::var("CHECKEN_SAMPLE_GROW").ok().and_then(|n| n.parse::<usize>().ok())
+            && !ledger.transactions.is_empty()
+        {
+            let base = ledger.transactions.clone();
+            let mut id = base.iter().map(|t| t.id).max().unwrap_or(0);
+            for i in 0..n {
+                let mut t = base[i % base.len()].clone();
+                id += 1;
+                t.id = id;
+                t.transfer = None;
+                t.date -= chrono::TimeDelta::days(((i / base.len()) * 9 % 2500) as i64);
+                if i % 3 == 0 {
+                    t.payee = format!("{} STORE {}", t.payee, i % 4000);
+                }
+                ledger.transactions.push(t);
+            }
+        }
         // CHECKEN_PLAID_SERVER points a check run at another Plaid server.
         if let Ok(server) = std::env::var("CHECKEN_PLAID_SERVER") {
             ledger.plaid.server_url = server;

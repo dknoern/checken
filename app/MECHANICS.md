@@ -422,10 +422,20 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     "Left out by you (n)" under the list, open, with Count it to bring it back.
   - "Add a subscription from your other payees in <year> (n)" (closed to start): every other payee
     with spending in the year, largest first (Payee, Billed, the year's total), each with Count it.
+    The first 100 are listed; "Showing n of N. Show 100 more" under them adds 100 more each click
+    (Search Services above finds any payee at once).
   - Both payee lists sort by their headings (Payee A–Z, Billed shortest interval first, the year's
     total largest first; again reverses; the same order for both). Each payee's name is a blue
     link: clicking it shows its transactions in the panel above (with Count it in place of Don't
     count it) and scrolls the panel into view; clicking it again lets it go.
+- Charges column: a service with refunds shows them on a small second line ("+38 refunds") under
+  its count of charges.
+- Speed: the services and the years are worked out once and kept; they're worked out again only
+  when the transactions, the accounts shown, the corrections, the year or the day change (checked
+  each frame from one quick pass over the transactions). Each description is matched to a service
+  once, however many transactions share it, and a key's shorter key is found by looking up its own
+  beginnings. With 30,000 transactions the first count takes about 0.1 s and each frame after a
+  few milliseconds.
 - Sample data has TuneWave Music ($10.99 monthly), Daily Ledger Digital ($4.00 monthly; one month
   billed as "DAILYLEDGER.COM*SUB"), Streamly ($15.99 monthly, with a $5.00 credit) and a yearly
   CloudVault Backup ($99, in Shopping, not found on its own).
@@ -433,7 +443,9 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   CHECKEN_SUBS_SORT=<name|total|estimate>[-up|-down]; CHECKEN_SUBS_PICK=<service name>;
   CHECKEN_SUBS_OTHERS=1 (opens the other payees); CHECKEN_SUBS_LINE_SORT=<0 Date..4 Amount>[-up|-down];
   CHECKEN_SUBS_PAYEE_SORT=<0 Payee|1 Billed|2 total>[-up|-down]; CHECKEN_SUBS_OPEN=1 (opens the
-  picked service's newest transaction in its register).
+  picked service's newest transaction in its register); CHECKEN_SAMPLE_GROW=<n> (screenshot runs
+  only) adds n copies of the transactions, spread over the years, a third with payees of their own,
+  to check a big ledger.
 
 ## Settings (Checken › Settings…, ⌘,; also in the ⋯ menu)
 

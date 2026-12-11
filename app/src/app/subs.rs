@@ -4,6 +4,9 @@
 
 use super::*;
 use chrono::{Datelike, Months};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 /// The column the services are ranked by.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -32,11 +35,35 @@ pub struct SubsState {
     pub reveal: bool,
     /// For checks: open the picked service's newest transaction at start.
     pub open_first: bool,
+    /// How many of the other payees are listed (more on request: thousands
+    /// of payees would make every frame slow).
+    pub others_shown: usize,
+    /// The services worked out last, kept until the transactions, accounts
+    /// shown, the person's corrections, the year or the day change: (what they
+    /// were worked out from, the services).
+    cache: Option<(u64, Rc<Vec<Service>>)>,
+    /// The years the accounts shown have transactions in, kept the same way.
+    years_cache: Option<(u64, Rc<Vec<i32>>)>,
 }
+
+/// How many other payees are listed to start, and how many more each click shows.
+const OTHERS_PAGE: usize = 100;
 
 impl Default for SubsState {
     fn default() -> Self {
-        SubsState { year: None, sort: (SubsSort::Total, true), picked: None, renaming: None, line_sort: (0, true), payee_sort: (2, true), reveal: false, open_first: false }
+        SubsState {
+            year: None,
+            sort: (SubsSort::Total, true),
+            picked: None,
+            renaming: None,
+            line_sort: (0, true),
+            payee_sort: (2, true),
+            reveal: false,
+            open_first: false,
+            others_shown: OTHERS_PAGE,
+            cache: None,
+            years_cache: None,
+        }
     }
 }
 
@@ -277,10 +304,15 @@ impl App {
         let txns = &self.ledger.transactions;
         // Which service each description belongs to before the person's moves:
         // a key that starts another long enough one takes it in ("dailyledger" and "dailyledgernews").
+        // Each description is worked out once, however many transactions share it.
         let mut auto: BTreeMap<String, String> = BTreeMap::new();
+        let mut seen: HashMap<&str, ()> = HashMap::new();
         for r in &rows {
             let t = &txns[r.txn];
             if t.transfer.is_some() || t.parts().iter().all(|(c, _)| is_transfer_category(c)) {
+                continue;
+            }
+            if seen.insert(t.payee.as_str(), ()).is_some() {
                 continue;
             }
             let (k, n) = auto_service(&t.payee);
@@ -289,13 +321,20 @@ impl App {
             }
             auto.insert(squash(&t.payee), k);
         }
-        let keys: BTreeSet<String> = auto.values().cloned().collect();
-        let shorter = |k: &str| keys.iter().filter(|s| s.len() >= 6 && s.as_str() != k && k.starts_with(s.as_str())).min_by_key(|s| s.len()).cloned();
+        let keys: BTreeSet<&str> = auto.values().map(String::as_str).collect();
+        // The shortest other key (6 letters or more) a key starts with, found by
+        // looking its own beginnings up rather than comparing with every key.
+        let mut shorter: HashMap<&str, &str> = HashMap::new();
+        for k in &keys {
+            if let Some(len) = (6..k.len()).find(|&n| k.is_char_boundary(n) && keys.contains(&k[..n])) {
+                shorter.insert(k, &k[..len]);
+            }
+        }
         for r in &rows {
             let t = &txns[r.txn];
             let sq = squash(&t.payee);
             let Some(k) = auto.get(&sq) else { continue };
-            let k = prefs.moves.get(&sq).cloned().unwrap_or_else(|| shorter(k).unwrap_or_else(|| k.clone()));
+            let k = prefs.moves.get(&sq).cloned().unwrap_or_else(|| shorter.get(k.as_str()).map_or_else(|| k.clone(), |s| s.to_string()));
             let s = by_key.entry(k.clone()).or_insert_with(|| Service {
                 key: k.clone(),
                 name: String::new(),
@@ -392,10 +431,60 @@ impl App {
 
     /// The years the chosen accounts have transactions in, newest first,
     /// always with this year.
-    fn subscription_years(&self) -> Vec<i32> {
+    fn subscription_years(&mut self) -> Rc<Vec<i32>> {
+        let fp = self.subs_fingerprint();
+        if let Some((k, ys)) = &self.subs.years_cache
+            && *k == fp
+        {
+            return ys.clone();
+        }
         let mut ys: BTreeSet<i32> = self.all_rows().iter().map(|r| self.ledger.transactions[r.txn].date.year()).collect();
         ys.insert(today().year());
-        ys.into_iter().rev().collect()
+        let ys = Rc::new(ys.into_iter().rev().collect::<Vec<i32>>());
+        self.subs.years_cache = Some((fp, ys.clone()));
+        ys
+    }
+
+    /// What the Subscriptions tab is worked out from, as one number: the
+    /// transactions, the accounts shown, the person's corrections and today.
+    /// Working it out reads each transaction once, far quicker than finding
+    /// the services again.
+    fn subs_fingerprint(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        today().hash(&mut h);
+        self.acct_filter.hash(&mut h);
+        format!("{:?}", self.scope).hash(&mut h);
+        for a in &self.ledger.accounts {
+            (a.id, a.closed, self.in_scope(a)).hash(&mut h);
+        }
+        let p = &self.ledger.subscriptions;
+        (&p.include, &p.exclude, &p.names, &p.moves).hash(&mut h);
+        self.ledger.transactions.len().hash(&mut h);
+        for t in &self.ledger.transactions {
+            (t.id, t.account, t.date, &t.payee, &t.category, t.amount.to_bits(), t.transfer).hash(&mut h);
+            for sp in &t.splits {
+                (&sp.category, sp.amount.to_bits()).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// The services for `year`, worked out again only when something they
+    /// come from has changed.
+    fn subscription_services_cached(&mut self, year: i32) -> Rc<Vec<Service>> {
+        let fp = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (self.subs_fingerprint(), year).hash(&mut h);
+            h.finish()
+        };
+        if let Some((k, all)) = &self.subs.cache
+            && *k == fp
+        {
+            return all.clone();
+        }
+        let all = Rc::new(self.subscription_services(year));
+        self.subs.cache = Some((fp, all.clone()));
+        all
     }
 
     /// The filter row's controls on the Subscriptions tab: the year, then the accounts.
@@ -404,7 +493,7 @@ impl App {
         let years = self.subscription_years();
         let label = |y: i32| if y == today().year() { format!("{y} (this year)") } else { y.to_string() };
         egui::ComboBox::from_id_salt("subs_year").width(150.0).selected_text(label(year)).show_ui(ui, |ui| {
-            for y in years {
+            for &y in years.iter() {
                 if ui.selectable_label(y == year, label(y)).clicked() {
                     self.subs.year = (y != today().year()).then_some(y);
                 }
@@ -417,7 +506,7 @@ impl App {
     pub(super) fn subscriptions_tab(&mut self, ui: &mut egui::Ui) {
         let year = self.subs.year.unwrap_or(today().year());
         let (from, to, this_year) = year_span(year);
-        let all = self.subscription_services(year);
+        let all = self.subscription_services_cached(year);
         // A pick given by name (the CHECKEN_SUBS_PICK check hook) finds its service.
         if let Some(p) = self.subs.picked.clone()
             && !all.iter().any(|s| s.key == p)
@@ -571,7 +660,17 @@ impl App {
                 .default_open(std::env::var("CHECKEN_SUBS_OTHERS").is_ok())
                 .show(ui, |ui| {
                     ui.label(RichText::new("Anything Checken didn't recognise as a subscription. Count one to add it to the list.").size(12.5).color(MUTED));
-                    payee_lines(ui, "subs_other_grid", &others, year, "Add this payee to the subscriptions", (pc, pd), picked.as_deref(), &mut act);
+                    // The first ones only: listing thousands of payees would slow every frame.
+                    let n = others.len().min(self.subs.others_shown);
+                    payee_lines(ui, "subs_other_grid", &others[..n], year, "Add this payee to the subscriptions", (pc, pd), picked.as_deref(), &mut act);
+                    if n < others.len() {
+                        ui.add_space(6.0);
+                        let more = OTHERS_PAGE.min(others.len() - n);
+                        let text = format!("Showing {n} of {}. Show {more} more", others.len());
+                        if ui.button(text).on_hover_text("Search above to find a payee quickly").clicked() {
+                            self.subs.others_shown += OTHERS_PAGE;
+                        }
+                    }
                 });
             ui.add_space(20.0);
         });
@@ -767,7 +866,7 @@ impl App {
             SubsAct::CancelRename => self.subs.renaming = None,
             SubsAct::Merge(from, into) => {
                 let year = self.subs.year.unwrap_or(today().year());
-                let variants: Vec<String> = self.subscription_services(year).into_iter().find(|s| s.key == from).map(|s| s.variants.into_keys().collect()).unwrap_or_default();
+                let variants: Vec<String> = self.subscription_services_cached(year).iter().find(|s| s.key == from).map(|s| s.variants.keys().cloned().collect()).unwrap_or_default();
                 let prefs = &mut self.ledger.subscriptions;
                 for v in variants {
                     prefs.moves.insert(v, into.clone());
@@ -980,8 +1079,13 @@ impl SubsCols {
             p.text(egui::pos2(r.left() + 10.0, y + 8.0), Align2::LEFT_CENTER, format!("{} descriptions", s.variants.len()), FontId::proportional(11.5), MUTED);
         }
         p.text(egui::pos2(r.left() + self.billed, y), Align2::LEFT_CENTER, s.cadence.label(), FontId::proportional(13.5), Color32::from_gray(70));
-        let n = if s.refunds > 0 { format!("{} (+{} refund)", s.charges, s.refunds) } else { s.charges.to_string() };
-        p.text(egui::pos2(r.left() + self.charges, y), Align2::RIGHT_CENTER, n, FontId::proportional(13.5), Color32::from_gray(70));
+        // Refunds go on a small second line, so a long "Billed" never runs into them.
+        let cy = if s.refunds > 0 { y - 7.0 } else { y };
+        p.text(egui::pos2(r.left() + self.charges, cy), Align2::RIGHT_CENTER, s.charges.to_string(), FontId::proportional(13.5), Color32::from_gray(70));
+        if s.refunds > 0 {
+            let n = format!("+{} refund{}", s.refunds, if s.refunds == 1 { "" } else { "s" });
+            p.text(egui::pos2(r.left() + self.charges, y + 8.0), Align2::RIGHT_CENTER, n, FontId::proportional(11.5), MUTED);
+        }
         if let Some((d, amt)) = s.last {
             p.text(egui::pos2(r.left() + self.last, y), Align2::LEFT_CENTER, format!("{} on {}", money(amt), fmt_date(d)), FontId::proportional(13.5), Color32::from_gray(70));
         }
