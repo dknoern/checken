@@ -15,6 +15,7 @@ mod register;
 mod settings;
 mod subs;
 mod reports;
+mod qreports;
 mod updates;
 mod widgets;
 
@@ -100,14 +101,15 @@ struct App {
     report_open: Option<library::ReportKey>,
     /// The open report's Details sorted by a column (report, column, descending).
     report_sort: Option<(library::ReportKey, usize, bool)>,
-    /// The chart bar picked in an open report (for those dates), whose
-    /// transactions are listed under the chart.
-    report_pick: Option<(library::ReportKey, Period, reports::ChartPick)>,
-    /// The height of a report's Transactions list, set by dragging its edges
-    /// (CHECKEN_REPORT_LIST_H=<points> sets it for checks).
-    report_list_h: f32,
     report_search: String,
     report_editor: Option<library::ReportEditor>,
+    /// Rows, columns, interval and what's left out of the open Transaction, Summary or Comparison report.
+    report_opts: ReportOpts,
+    /// The Customize window, when open.
+    report_customize: Option<qreports::Customize>,
+    /// Lines of the open report folded or opened away from how they start
+    /// (sections start open, categories with subcategories folded).
+    report_folds: BTreeSet<String>,
     report_confirm_delete: bool,
     standard_open: bool,
     recent_reports: Vec<library::ReportKey>,
@@ -239,17 +241,18 @@ impl App {
             cat_collapsed: BTreeSet::new(),
             cat_selected: None,
             cat_dialog: None,
-            report: ReportKind::BudgetVsActual,
+            report: ReportKind::Transaction,
             period: Period::ThisMonth,
             report_folder,
             report_sel: None,
             report_open: None,
             // CHECKEN_REPORT_SORT=<column number>[-up|-down] sorts the open report (for checks).
             report_sort: None,
-            report_pick: None,
-            report_list_h: std::env::var("CHECKEN_REPORT_LIST_H").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(reports::LIST_H).clamp(reports::LIST_MIN_H, reports::LIST_MAX_H),
             report_search: String::new(),
             report_editor: None,
+            report_opts: ReportOpts::default(),
+            report_customize: None,
+            report_folds: BTreeSet::new(),
             report_confirm_delete: false,
             standard_open: true,
             recent_reports: Vec::new(),
@@ -1174,6 +1177,7 @@ impl eframe::App for App {
             });
         self.account_dialog(&ctx);
         self.report_dialog(&ctx);
+        self.report_customize_dialog(&ctx);
         self.restore_dialog(&ctx);
         self.password_dialog(&ctx);
         self.settings_window(&ctx);
@@ -1292,34 +1296,24 @@ pub fn run() -> eframe::Result {
             // POCKET_LEDGER_REPORT=open|new|standard shows a report screen state (for screenshots).
             match std::env::var("POCKET_LEDGER_REPORT").as_deref() {
                 Ok("open") => {
-                    // CHECKEN_REPORT_BUILTIN=<0..7> opens a standard report instead.
-                    let builtin = std::env::var("CHECKEN_REPORT_BUILTIN").ok().and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 8);
+                    // CHECKEN_REPORT_BUILTIN=<0..4> opens a standard report instead.
+                    let count = library::builtin().len();
+                    let builtin = std::env::var("CHECKEN_REPORT_BUILTIN").ok().and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < count);
                     let key = match builtin {
                         Some(i) => library::ReportKey::Builtin(i),
-                        None => app.ledger.reports.first().map(|r| library::ReportKey::Saved(r.id)).unwrap_or(library::ReportKey::Builtin(2)),
+                        None => app.ledger.reports.first().map(|r| library::ReportKey::Saved(r.id)).unwrap_or(library::ReportKey::Builtin(0)),
                     };
                     app.open_report(key);
-                    // CHECKEN_REPORT_PERIOD=all|custom:<YYYY-MM-DD>:<YYYY-MM-DD> (for checks).
-                    if let Ok(v) = std::env::var("CHECKEN_REPORT_PERIOD") {
-                        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
-                        match v.split(':').collect::<Vec<_>>().as_slice() {
-                            ["all"] => app.period = Period::All,
-                            ["custom", a, b] => {
-                                if let (Some(from), Some(to)) = (d(a), d(b)) {
-                                    app.period = Period::Custom { from, to };
-                                }
-                            }
-                            _ => {}
-                        }
+                    // CHECKEN_REPORT_PERIOD=month|ytd|year|all|custom:<YYYY-MM-DD>:<YYYY-MM-DD>... (for checks).
+                    if let Some(p) = std::env::var("CHECKEN_REPORT_PERIOD").ok().and_then(|v| Period::parse(&v)) {
+                        app.period = p;
                     }
-                    // CHECKEN_REPORT_PICK=<category> | <YYYY-MM>[:<series>] picks a chart bar.
-                    if let Ok(v) = std::env::var("CHECKEN_REPORT_PICK") {
-                        let (m, series) = v.split_once(':').map_or((v.as_str(), 0), |(a, b)| (a, b.parse().unwrap_or(0)));
-                        let pick = match NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d") {
-                            Ok(month) => reports::ChartPick::Month { month, series },
-                            Err(_) => reports::ChartPick::Category(v.clone()),
-                        };
-                        app.report_pick = Some((key, app.period, pick));
+                    // CHECKEN_REPORT_FOLD=<category>,<category>... opens (or folds) those lines.
+                    if let Ok(v) = std::env::var("CHECKEN_REPORT_FOLD") {
+                        for s in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            let key = if matches!(s, "Inflows" | "Outflows") { format!("{}{s}", qreports::SECTION) } else { s.to_string() };
+                            app.report_folds.insert(key);
+                        }
                     }
                     if let Ok(v) = std::env::var("CHECKEN_REPORT_SORT") {
                         let (col, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
@@ -1327,13 +1321,37 @@ pub fn run() -> eframe::Result {
                             app.report_sort = Some((key, col, dir != Some("up")));
                         }
                     }
-                    // CHECKEN_REPORT_DRILL=<category> | <YYYY-MM> opens a Details line's
-                    // transactions, as clicking it does (for checks).
-                    if let Ok(v) = std::env::var("CHECKEN_REPORT_DRILL") {
-                        app.drill_report_line(key, &v);
+                    // CHECKEN_REPORT_DRILL=<category> opens a category line's transactions,
+                    // as clicking it does (for checks).
+                    if let (Ok(v), Some(e)) = (std::env::var("CHECKEN_REPORT_DRILL"), app.report_entry(key)) {
+                        let (from, to) = qreports::report_range(app.period, &app.ledger);
+                        app.open_report_link(reports::RowLink::Category(v), from, to, &e.name);
                     }
                 }
-                Ok("new") => app.new_report(),
+                Ok("new") => {
+                    app.new_report();
+                    // CHECKEN_REPORT_NEW=transaction|summary|comparison goes on to that type's setup.
+                    let kind = match std::env::var("CHECKEN_REPORT_NEW").as_deref() {
+                        Ok("transaction") => Some(ReportKind::Transaction),
+                        Ok("summary") => Some(ReportKind::Summary),
+                        Ok("comparison") => Some(ReportKind::Comparison),
+                        _ => None,
+                    };
+                    if let (Some(k), Some(ed)) = (kind, app.report_editor.as_mut()) {
+                        ed.pick_type(k, &app.ledger);
+                    }
+                }
+                Ok("customize") => {
+                    // The Customize window over a standard report (CHECKEN_REPORT_BUILTIN, default the
+                    // first Transaction report); CHECKEN_CUSTOMIZE_TAB=0..3 picks its tab.
+                    let count = library::builtin().len();
+                    let i = std::env::var("CHECKEN_REPORT_BUILTIN").ok().and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < count).unwrap_or(8);
+                    app.open_report(library::ReportKey::Builtin(i));
+                    app.customize_open();
+                    if let (Ok(t), Some(c)) = (std::env::var("CHECKEN_CUSTOMIZE_TAB"), app.report_customize.as_mut()) {
+                        c.set_tab(t.parse().unwrap_or(0));
+                    }
+                }
                 Ok("standard") => app.report_folder = library::Folder::All,
                 Ok("print") => {
                     // Writes the print page for a standard report (not opened in a screenshot run).

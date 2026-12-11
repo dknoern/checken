@@ -3,7 +3,7 @@
 //! come built in; the person's own reports are saved under My Reports.
 
 use super::*;
-use egui::{CornerRadius, StrokeKind};
+use egui::StrokeKind;
 use egui_extras::{Column, TableBuilder};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,32 +31,42 @@ impl Folder {
     }
 }
 
-/// The reports that come with the app: name, kind, date range.
-const BUILTIN: [(&str, ReportKind, Period); 8] = [
-    ("Budget vs. Actual This Month", ReportKind::BudgetVsActual, Period::ThisMonth),
-    ("Budget vs. Actual Year to Date", ReportKind::BudgetVsActual, Period::YearToDate),
-    ("Spending by Category", ReportKind::Spending, Period::ThisMonth),
-    ("Spending, Last 3 Months", ReportKind::Spending, Period::Last3),
-    ("Income vs. Expense by Month", ReportKind::IncomeExpense, Period::Last12),
-    ("Income vs. Expense Year to Date", ReportKind::IncomeExpense, Period::YearToDate),
-    ("Net Worth Over Time", ReportKind::NetWorth, Period::Last12),
-    ("Net Worth This Year", ReportKind::NetWorth, Period::YearToDate),
-];
+/// The reports that come with the app: name, type, date range, and their
+/// rows, columns and interval.
+pub(super) fn builtin() -> Vec<(&'static str, ReportKind, Period, ReportOpts)> {
+    let opts = |row: ReportRow, column: ReportColumn, interval: Interval| ReportOpts { row, column, interval, ..ReportOpts::default() };
+    let mut v: Vec<(&'static str, ReportKind, Period, ReportOpts)> = Vec::new();
+    v.extend([
+        ("Transactions by Account", ReportKind::Transaction, Period::YearToDate, opts(ReportRow::Account, ReportColumn::Time, Interval::None)),
+        ("Transactions by Category", ReportKind::Transaction, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::None)),
+        ("Payee Summary by Month", ReportKind::Summary, Period::YearToDate, opts(ReportRow::Payee, ReportColumn::Time, Interval::Month)),
+        ("Category Summary by Month", ReportKind::Summary, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::Month)),
+        ("Cash Flow Comparison", ReportKind::Comparison, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::None)),
+    ]);
+    v
+}
+
+/// "Category Transaction", "Payee Summary 2": a name for a new report that
+/// isn't taken yet.
+pub(super) fn default_report_name(ledger: &Ledger, kind: ReportKind, row: ReportRow) -> String {
+    let base = format!("{} {}", row.label(), kind.type_name());
+    let taken = |n: &str| ledger.reports.iter().any(|r| r.name.eq_ignore_ascii_case(n));
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or(base)
+}
 
 fn folder_name(kind: ReportKind) -> &'static str {
     match kind {
-        ReportKind::BudgetVsActual => "Budget",
-        ReportKind::Spending => "Summary",
-        ReportKind::IncomeExpense => "Comparison",
-        ReportKind::NetWorth => "Net Worth",
+        ReportKind::Transaction => "Transaction",
+        ReportKind::Summary => "Summary",
+        ReportKind::Comparison => "Comparison",
     }
 }
 
-fn rows_label(kind: ReportKind) -> &'static str {
-    match kind {
-        ReportKind::BudgetVsActual | ReportKind::Spending => "Category",
-        ReportKind::IncomeExpense | ReportKind::NetWorth => "Month",
-    }
+fn rows_label(opts: &ReportOpts) -> &'static str {
+    opts.row.label()
 }
 
 /// One line of the report table.
@@ -68,25 +78,30 @@ pub struct Entry {
     pub period: Period,
     pub folder: &'static str,
     pub description: String,
+    pub opts: ReportOpts,
 }
 
+/// The Create a Report window's choices so far.
 pub struct ReportEditor {
-    editing: Option<u64>,
-    name: String,
-    kind: ReportKind,
-    period: Period,
-    description: String,
-    error: Option<String>,
-    focus: bool,
+    pub(super) name: String,
+    pub(super) kind: ReportKind,
+    pub(super) focus: bool,
+    /// 0 picks the report's type, 1 its name and rows.
+    pub(super) step: u8,
+    pub(super) opts: ReportOpts,
+    /// The name follows the choices until the person types one.
+    pub(super) auto_name: bool,
 }
 
-/// A small green report badge with a rising chart on it.
-fn report_icon(p: &egui::Painter, c: egui::Pos2) {
-    let r = egui::Rect::from_center_size(c, egui::vec2(20.0, 20.0));
-    p.rect_filled(r, 4.0, Color32::from_rgb(0x4c, 0xa8, 0x4a));
-    for (i, h) in [5.0, 9.0, 13.0].iter().enumerate() {
-        let x = r.left() + 4.0 + i as f32 * 4.5;
-        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, r.bottom() - 3.0 - h), egui::pos2(x + 3.0, r.bottom() - 3.0)), 0.5, Color32::WHITE);
+impl ReportEditor {
+    /// A type picked in Create a Report: on to its name and rows.
+    pub(super) fn pick_type(&mut self, kind: ReportKind, ledger: &Ledger) {
+        self.kind = kind;
+        self.step = 1;
+        self.opts = ReportOpts { interval: if kind == ReportKind::Summary { Interval::Month } else { Interval::None }, ..ReportOpts::default() };
+        self.auto_name = true;
+        self.focus = true;
+        self.name = default_report_name(ledger, kind, self.opts.row);
     }
 }
 
@@ -129,16 +144,17 @@ fn folder_row(ui: &mut egui::Ui, label: &str, indent: f32, selected: bool, bold:
 impl App {
     /// Every report, built-in ones first, then the person's own.
     fn all_reports(&self) -> Vec<Entry> {
-        let mut v: Vec<Entry> = BUILTIN
-            .iter()
+        let mut v: Vec<Entry> = builtin()
+            .into_iter()
             .enumerate()
-            .map(|(i, (name, kind, period))| Entry {
+            .map(|(i, (name, kind, period, opts))| Entry {
                 key: ReportKey::Builtin(i),
                 name: name.to_string(),
-                kind: *kind,
-                period: *period,
-                folder: folder_name(*kind),
+                kind,
+                period,
+                folder: folder_name(kind),
                 description: kind.blurb().to_string(),
+                opts,
             })
             .collect();
         v.extend(self.ledger.reports.iter().map(|r| Entry {
@@ -148,6 +164,7 @@ impl App {
             period: r.period,
             folder: "My Reports",
             description: if r.description.is_empty() { r.kind.blurb().to_string() } else { r.description.clone() },
+            opts: r.opts.clone(),
         }));
         v
     }
@@ -178,6 +195,9 @@ impl App {
         let Some(e) = self.report_entry(key) else { return };
         self.report = e.kind;
         self.period = e.period;
+        self.report_opts = e.opts.clone();
+        self.report_sort = None;
+        self.report_folds.clear();
         self.report_open = Some(key);
         self.report_sel = Some(key);
         self.recent_reports.retain(|k| *k != key);
@@ -188,28 +208,22 @@ impl App {
 
     pub(super) fn new_report(&mut self) {
         self.report_editor = Some(ReportEditor {
-            editing: None,
             name: String::new(),
-            kind: ReportKind::Spending,
-            period: Period::ThisMonth,
-            description: String::new(),
-            error: None,
+            kind: ReportKind::Transaction,
             focus: true,
+            step: 0,
+            opts: ReportOpts::default(),
+            auto_name: true,
         });
     }
 
+    /// Edit: the report opens with its Customize window (its type stays as it is).
     pub(super) fn edit_report(&mut self, key: ReportKey) {
-        let ReportKey::Saved(id) = key else { return };
-        let Some(r) = self.ledger.reports.iter().find(|r| r.id == id) else { return };
-        self.report_editor = Some(ReportEditor {
-            editing: Some(id),
-            name: r.name.clone(),
-            kind: r.kind,
-            period: r.period,
-            description: r.description.clone(),
-            error: None,
-            focus: true,
-        });
+        if self.report_entry(key).is_none() {
+            return;
+        }
+        self.open_report(key);
+        self.customize_open();
     }
 
     fn duplicate_report(&mut self, key: ReportKey) {
@@ -223,7 +237,7 @@ impl App {
             ReportKey::Builtin(_) => String::new(),
         };
         let id = self.ledger.new_id();
-        self.ledger.reports.push(SavedReport { id, name: name.clone(), kind: e.kind, period: e.period, description });
+        self.ledger.reports.push(SavedReport { id, name: name.clone(), kind: e.kind, period: e.period, description, opts: e.opts.clone() });
         self.dirty = true;
         self.report_folder = Folder::Mine;
         self.report_sel = Some(ReportKey::Saved(id));
@@ -246,8 +260,8 @@ impl App {
                         self.open_report(k);
                     }
                 }
-                let edit = tool_text_button(ui, Icon::Edit, "Edit", saved_sel, false);
-                if edit.on_disabled_hover_text("Standard reports can't be changed. Duplicate one to make your own.").clicked() {
+                let edit = tool_text_button(ui, Icon::Edit, "Edit", sel.is_some(), false);
+                if edit.on_hover_text("Open the report with its Customize window").clicked() {
                     if let Some(k) = sel {
                         self.edit_report(k);
                     }
@@ -259,12 +273,12 @@ impl App {
                 }
                 if tool_text_button(ui, Icon::Print, "Print", sel.is_some(), false).on_hover_text("Print the selected report (⌘P)").clicked() {
                     if let Some(e) = sel.and_then(|k| self.report_entry(k)) {
-                        self.print_report(&e.name, &e.description, e.kind, e.period);
+                        self.print_report(&e.name, &e.description, e.kind, &e.opts, e.period, false);
                     }
                 }
                 if tool_text_button(ui, Icon::Copy, "Export", sel.is_some(), false).on_hover_text("Copy the report's table for a spreadsheet").clicked() {
                     if let Some(e) = sel.and_then(|k| self.report_entry(k)) {
-                        ui.ctx().copy_text(self.report_csv(e.kind, e.period));
+                        ui.ctx().copy_text(self.report_csv(e.kind, &e.opts, e.period));
                         self.status = format!("Copied {}. Paste it into a spreadsheet.", e.name);
                     }
                 }
@@ -322,7 +336,7 @@ impl App {
                     self.standard_open = !self.standard_open;
                 }
                 if self.standard_open {
-                    for k in ReportKind::ALL {
+                    for k in ReportKind::QUICKEN {
                         if folder_row(ui, folder_name(k), 18.0, f == Folder::Standard(k), false, true, false).0 {
                             pick = Some(Folder::Standard(k));
                         }
@@ -402,7 +416,7 @@ impl App {
                     };
                     row.col(|ui| {
                         cell_bg(ui);
-                        report_icon(ui.painter(), ui.max_rect().center());
+                        super::qreports::type_badge(ui.painter(), ui.max_rect().center(), 20.0, e.kind);
                     });
                     row.col(|ui| {
                         cell_bg(ui);
@@ -418,7 +432,7 @@ impl App {
                     });
                     row.col(|ui| {
                         cell_bg(ui);
-                        ui.label(RichText::new(rows_label(e.kind)).color(fg));
+                        ui.label(RichText::new(rows_label(&e.opts)).color(fg));
                     });
                     row.col(|ui| {
                         cell_bg(ui);
@@ -460,142 +474,52 @@ impl App {
         }
     }
 
-    /// The New Report / Edit Report window.
+    /// The Create a Report window, when open.
     pub(super) fn report_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut ed) = self.report_editor.take() else { return };
+        if let Some(ed) = self.report_editor.take() {
+            self.report_create_dialog(ctx, ed);
+        }
+    }
+
+    /// Create a Report: pick Transaction, Summary or Comparison, then its
+    /// name and rows; Create New Report adds it, Continue to Customize first
+    /// narrows its dates, accounts, categories and payees.
+    fn report_create_dialog(&mut self, ctx: &egui::Context, mut ed: ReportEditor) {
         let mut close = false;
-        let mut save = false;
-        let width = 540.0;
-        let frame = egui::Frame::new()
-            .fill(Color32::WHITE)
-            .corner_radius(10.0)
-            .stroke(Stroke::new(1.0, Color32::from_gray(190)))
-            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) });
-        egui::Modal::new(egui::Id::unique("report_dialog")).frame(frame).show(ctx, |ui| {
+        let (mut create, mut customize) = (false, false);
+        let width = if ed.step == 0 { 720.0 } else { 820.0 };
+        egui::Modal::new(egui::Id::unique("report_create")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
             ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let (bar, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(bar, CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, Color32::from_rgb(0xf8, 0xf5, 0xef));
-            p.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, Color32::from_gray(222)));
-            let title = if ed.editing.is_some() { "Edit Report" } else { "New Report" };
-            p.text(bar.center(), Align2::CENTER_CENTER, title, semibold_font(16.0), Color32::from_gray(60));
-            let dot = egui::Rect::from_center_size(egui::pos2(bar.left() + 22.0, bar.center().y), egui::vec2(16.0, 16.0));
-            let dot_resp = ui.interact(dot, ui.scope_id().with("close_dot"), Sense::click());
-            ui.painter().circle(dot.center(), 7.0, Color32::from_rgb(0xee, 0x5f, 0x57), Stroke::new(0.5, Color32::from_rgb(0xd0, 0x45, 0x3e)));
-            if dot_resp.on_hover_text("Close").clicked() {
-                close = true;
+            if ed.step == 0 {
+                close = self.report_chooser(ui, &mut ed);
+            } else {
+                (close, create, customize) = self.report_setup(ui, &mut ed);
             }
-            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 20, bottom: 22 }).show(ui, |ui| {
-                ui.set_width(width - 52.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal(|ui| {
-                    let (icon, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
-                    let p = ui.painter();
-                    let big = egui::Rect::from_center_size(icon.center(), egui::vec2(36.0, 36.0));
-                    p.rect_filled(big, 7.0, Color32::from_rgb(0x4c, 0xa8, 0x4a));
-                    for (i, h) in [9.0, 16.0, 24.0].iter().enumerate() {
-                        let x = big.left() + 7.0 + i as f32 * 8.0;
-                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, big.bottom() - 6.0 - h), egui::pos2(x + 5.0, big.bottom() - 6.0)), 1.0, Color32::WHITE);
-                    }
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(title).size(26.0).color(NAVY));
-                });
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(12.0);
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let label = |ui: &mut egui::Ui, text: &str| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(130.0, 30.0), Sense::hover());
-                    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, text, FontId::proportional(15.5), Color32::from_gray(30));
-                };
-                egui::Grid::new("report_grid").num_columns(2).spacing([12.0, 14.0]).show(ui, |ui| {
-                    label(ui, "Report Name:");
-                    let name = ui.add(egui::TextEdit::singleline(&mut ed.name).hint_text(ed.kind.title()).desired_width(320.0));
-                    if ed.focus {
-                        name.request_focus();
-                        ed.focus = false;
-                    }
-                    save |= name.lost_focus() && enter;
-                    ui.end_row();
-                    label(ui, "Report Type:");
-                    egui::ComboBox::from_id_salt("report_kind").selected_text(ed.kind.title()).width(320.0).show_ui(ui, |ui| {
-                        for k in ReportKind::ALL {
-                            ui.selectable_value(&mut ed.kind, k, k.title());
-                        }
-                    });
-                    ui.end_row();
-                    label(ui, "");
-                    ui.label(RichText::new(ed.kind.blurb()).small().color(MUTED));
-                    ui.end_row();
-                    label(ui, "Date Range:");
-                    ui.horizontal(|ui| {
-                        super::reports::period_picker(ui, "report_period", &mut ed.period, &self.ledger, 200.0);
-                    });
-                    ui.end_row();
-                    label(ui, "Description:");
-                    let d = ui.add(egui::TextEdit::singleline(&mut ed.description).hint_text("Optional").desired_width(320.0));
-                    save |= d.lost_focus() && enter;
-                    ui.end_row();
-                });
-                if let Some(e) = &ed.error {
-                    ui.label(RichText::new(e).color(RED));
-                }
-            });
-            let (foot, _) = ui.allocate_exact_size(egui::vec2(width, 62.0), Sense::hover());
-            ui.painter().rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, Color32::from_rgb(0xec, 0xec, 0xec));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(foot.shrink2(egui::vec2(20.0, 0.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                let label = if ed.editing.is_some() { "Save" } else { "Create" };
-                let b = egui::Button::new(RichText::new(label).size(15.5).color(Color32::WHITE))
-                    .fill(ACCENT)
-                    .stroke(Stroke::NONE)
-                    .min_size(egui::vec2(116.0, 30.0))
-                    .corner_radius(6.0);
-                if ui.add(b).clicked() {
-                    save = true;
-                }
-                if ui.add(egui::Button::new(RichText::new("Cancel").size(15.5)).min_size(egui::vec2(96.0, 30.0)).corner_radius(6.0)).clicked() {
-                    close = true;
-                }
-            });
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
-        if save && !close {
+        if close {
+            return;
+        }
+        if create || customize {
             let name = match ed.name.trim() {
-                "" => ed.kind.title().to_string(),
+                "" => default_report_name(&self.ledger, ed.kind, ed.opts.row),
                 n => n.to_string(),
             };
-            let description = ed.description.trim().to_string();
-            match ed.editing {
-                Some(id) => {
-                    if let Some(r) = self.ledger.reports.iter_mut().find(|r| r.id == id) {
-                        r.name = name.clone();
-                        r.kind = ed.kind;
-                        r.period = ed.period;
-                        r.description = description;
-                    }
-                    if self.report_open == Some(ReportKey::Saved(id)) {
-                        self.report = ed.kind;
-                        self.period = ed.period;
-                    }
-                    self.status = format!("Saved the report \"{name}\".");
-                }
-                None => {
-                    let id = self.ledger.new_id();
-                    self.ledger.reports.push(SavedReport { id, name: name.clone(), kind: ed.kind, period: ed.period, description });
-                    self.report_folder = Folder::Mine;
-                    self.open_report(ReportKey::Saved(id));
-                    self.status = format!("Created the report \"{name}\" in My Reports.");
-                }
+            let id = self.ledger.new_id();
+            let r = SavedReport { id, name: name.clone(), kind: ed.kind, period: Period::YearToDate, description: String::new(), opts: ed.opts.clone() };
+            if customize {
+                self.report_customize = Some(super::qreports::Customize::new(name, ed.kind, Period::YearToDate, ed.opts, Some(r)));
+            } else {
+                self.ledger.reports.push(r);
+                self.dirty = true;
+                self.report_folder = Folder::Mine;
+                self.open_report(ReportKey::Saved(id));
+                self.status = format!("Created the report \"{name}\" in My Reports.");
             }
-            self.dirty = true;
-            close = true;
+            return;
         }
-        if !close {
-            self.report_editor = Some(ed);
-        }
+        self.report_editor = Some(ed);
     }
 }

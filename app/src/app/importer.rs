@@ -202,7 +202,7 @@ impl App {
         let mut close = false;
         let mut open_csv = false;
         let width = 520.0;
-        egui::Modal::new(egui::Id::new("import_notice")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("import_notice")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
             ui.set_width(width);
             egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
                 ui.set_width(width - 52.0);

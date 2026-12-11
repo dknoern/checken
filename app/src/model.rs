@@ -196,10 +196,82 @@ impl Transaction {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ReportKind {
-    BudgetVsActual,
-    Spending,
-    IncomeExpense,
-    NetWorth,
+    /// Quicken's Transaction Report: every transaction, grouped by a row choice.
+    Transaction,
+    /// Quicken's Summary Report: totals per row, in columns over time (or by
+    /// account or payee). Reports saved as the earlier kinds (budget vs.
+    /// actual, spending, income vs. expense, net worth) open as Summary reports.
+    #[serde(alias = "BudgetVsActual", alias = "Spending", alias = "IncomeExpense", alias = "NetWorth")]
+    Summary,
+    /// Quicken's Comparison Report: totals per row for two periods side by side.
+    Comparison,
+}
+
+/// What a Transaction, Summary or Comparison report's rows are.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ReportRow {
+    #[default]
+    Category,
+    Payee,
+    Account,
+    /// Transaction reports only: grouped by the report's time interval.
+    Time,
+}
+
+/// A Summary report's columns.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ReportColumn {
+    /// One column per time interval (a single Total with Interval None).
+    #[default]
+    Time,
+    Account,
+    Payee,
+}
+
+/// How a Summary report's time columns (or a Transaction report's Time
+/// groups) are cut.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Interval {
+    #[default]
+    None,
+    Week,
+    TwoWeeks,
+    HalfMonth,
+    Month,
+    Quarter,
+    HalfYear,
+    Year,
+}
+
+/// The earlier period a Comparison report sets beside its date range.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CompareTo {
+    /// The same dates a year earlier (Quicken's "Prior Year Period").
+    #[default]
+    PriorYearPeriod,
+    /// The period of the same length just before.
+    PriorPeriod,
+}
+
+/// A report's layout and what it leaves out (Quicken's Customize window). Left
+/// out rather than kept, so accounts, categories and payees added later show up.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ReportOpts {
+    #[serde(default)]
+    pub row: ReportRow,
+    #[serde(default)]
+    pub column: ReportColumn,
+    #[serde(default)]
+    pub interval: Interval,
+    #[serde(default)]
+    pub compare: CompareTo,
+    #[serde(default)]
+    pub skip_accounts: BTreeSet<u32>,
+    /// Category names ("" for Uncategorized).
+    #[serde(default)]
+    pub skip_categories: BTreeSet<String>,
+    #[serde(default)]
+    pub skip_payees: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -213,6 +285,10 @@ pub enum Period {
     All,
     /// Dates the person picked (both included).
     Custom { from: NaiveDate, to: NaiveDate },
+    /// January 1 to December 31 of this year.
+    ThisYear,
+    /// All of last year.
+    LastYear,
 }
 
 /// A report the person saved under My Reports.
@@ -224,6 +300,10 @@ pub struct SavedReport {
     pub period: Period,
     #[serde(default)]
     pub description: String,
+    /// Row, columns, interval and what's left out (Transaction, Summary and
+    /// Comparison reports).
+    #[serde(default)]
+    pub opts: ReportOpts,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -1158,13 +1238,14 @@ impl Ledger {
                 l.set_budget(m, c, v);
             }
         }
-        for (name, kind, period, description) in [
-            ("Monthly Spending", ReportKind::Spending, Period::ThisMonth, "Where the money went this month, by category"),
-            ("Budget Check-in", ReportKind::BudgetVsActual, Period::ThisMonth, "This month's spending against the budget"),
-            ("Year at a Glance", ReportKind::IncomeExpense, Period::YearToDate, "Income and expenses for each month this year"),
+        for (name, kind, period, interval, description) in [
+            ("Monthly Spending", ReportKind::Summary, Period::ThisMonth, Interval::None, "Where the money went this month, by category"),
+            ("This Month's Transactions", ReportKind::Transaction, Period::ThisMonth, Interval::None, "Every transaction this month, by category"),
+            ("Year at a Glance", ReportKind::Summary, Period::YearToDate, Interval::Month, "Income and expenses for each month this year"),
         ] {
             let id = l.new_id();
-            l.reports.push(SavedReport { id, name: name.into(), kind, period, description: description.into() });
+            let opts = ReportOpts { interval, ..ReportOpts::default() };
+            l.reports.push(SavedReport { id, name: name.into(), kind, period, description: description.into(), opts });
         }
         l
     }

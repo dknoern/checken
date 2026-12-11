@@ -267,13 +267,13 @@
       "source": "src/app/register.rs CatCol::from_env"
     },
     {
-      "name": "report Details heading clicks cycle",
+      "name": "Transaction report heading clicks cycle",
       "group": "reports",
       "value": "first direction, reversed, report's own order",
       "source": "person's request (sortable Details tables); src/app/reports.rs report_view"
     },
     {
-      "name": "report Details first sort direction for amounts",
+      "name": "Transaction report first sort direction for amounts",
       "group": "reports",
       "value": "largest first",
       "source": "src/app/reports.rs Table::starts_descending"
@@ -293,7 +293,7 @@
     {
       "name": "custom date range entry",
       "group": "dates",
-      "value": "Custom Dates\u2026 then From/to calendar pickers shown as mm/dd/yyyy, From kept on or before to",
+      "value": "Custom Dates… then From/to calendar pickers shown as mm/dd/yyyy, From kept on or before to",
       "source": "src/app/widgets.rs custom_range"
     },
     {
@@ -307,30 +307,6 @@
       "group": "dates",
       "value": "register Dates, report Date range, report editor Date range, Home Recent Transactions",
       "source": "src/app/register.rs, src/app/reports.rs period_picker, src/app/library.rs, src/app/home.rs"
-    },
-    {
-      "name": "report chart bars pick their transactions",
-      "group": "reports",
-      "value": true,
-      "source": "src/app/reports.rs report_chart, picked_transactions"
-    },
-    {
-      "name": "faded opacity of unpicked bars",
-      "group": "reports",
-      "value": 0.3,
-      "source": "src/app/reports.rs bar_tint"
-    },
-    {
-      "name": "income/expense month pick covers",
-      "group": "reports",
-      "value": "the whole calendar month",
-      "source": "src/app/reports.rs picked_lines (matches month_totals)"
-    },
-    {
-      "name": "picked transactions list height before scrolling (points)",
-      "group": "reports",
-      "value": 280,
-      "source": "src/app/reports.rs picked_transactions"
     },
     {
       "name": "Home Spending by Category wedge click",
@@ -401,13 +377,13 @@
     {
       "name": "Home Account Balances first sort direction",
       "group": "home",
-      "value": "Account A\u2013Z; Balance largest first",
+      "value": "Account A–Z; Balance largest first",
       "source": "src/app/home.rs balances_card"
     },
     {
       "name": "Home Account Balances right-click menu",
       "group": "home",
-      "value": "same as the sidebar's (Account Settings\u2026, Rename\u2026, bank, Hide\u2026, Delete\u2026)",
+      "value": "same as the sidebar's (Account Settings…, Rename…, bank, Hide…, Delete…)",
       "source": "src/app.rs account_menu"
     },
     {
@@ -429,22 +405,10 @@
       "source": "src/app/budget.rs budget"
     },
     {
-      "name": "Report Transactions list starting height (points)",
-      "group": "reports",
-      "value": 280,
-      "source": "src/app/reports.rs LIST_H"
-    },
-    {
-      "name": "Report Transactions list height range (points)",
-      "group": "reports",
-      "value": "120 to 2000",
-      "source": "src/app/reports.rs LIST_MIN_H, LIST_MAX_H"
-    },
-    {
       "name": "Report Details line click",
       "group": "reports",
-      "value": "Category or month line opens All Transactions (Transactions tab, Custom Dates) with Back to <report>",
-      "source": "src/app/reports.rs open_row_link"
+      "value": "Category/payee/group line opens All Transactions (Custom Dates) with Back to <report>; account line opens that account; transaction line opens it selected; Summary cell opens its interval",
+      "source": "src/app/reports.rs open_report_link"
     },
     {
       "name": "Report Show in Register back link",
@@ -553,6 +517,72 @@
       "group": "accounts",
       "value": "Switching owed/not-owed kind flips the balance field sign; balance unchanged",
       "source": "src/app/accounts.rs account form"
+    },
+    {
+      "name": "Report types",
+      "group": "reports",
+      "value": "Transaction, Summary, Comparison only; reports saved as Budget vs. Actual / Spending / Income vs. Expense / Net Worth load as Summary",
+      "source": "src/model.rs ReportKind (serde aliases)"
+    },
+    {
+      "name": "Report rows",
+      "group": "reports",
+      "value": "Transaction: Category, Payee, Account, Time; Summary and Comparison: Category, Payee",
+      "source": "src/app/qreports.rs ReportKind::rows"
+    },
+    {
+      "name": "Summary columns and intervals",
+      "group": "reports",
+      "value": "Columns Time, Account, Payee; intervals None, Week, Two Weeks, Half Month, Month, Quarter, Half Year, Year; Total column when more than one",
+      "source": "src/app/qreports.rs summary_report, interval_spans"
+    },
+    {
+      "name": "Comparison periods",
+      "group": "reports",
+      "value": "Prior Year Period (same dates 12 months earlier) or Prior Period (same length just before); % = difference / |earlier|, one decimal, '—' when earlier is 0",
+      "source": "src/app/qreports.rs CompareTo::range, change_pct"
+    },
+    {
+      "name": "Report to-date ranges",
+      "group": "reports",
+      "value": "Year to Date, This Month, This Year, Last 3/12 Months stop at today in Transaction/Summary/Comparison reports",
+      "source": "src/app/qreports.rs report_range"
+    },
+    {
+      "name": "Report Customize",
+      "group": "reports",
+      "value": "Date range + Accounts / Categories / Payees tabs (Advanced compare for Comparison); All or Selected with checkbox lists",
+      "source": "src/app/qreports.rs report_customize_dialog"
+    },
+    {
+      "name": "Summary/Comparison transfers",
+      "group": "reports",
+      "value": "Transfers between two included accounts are left out; Transaction reports list both sides as [Account]",
+      "source": "src/app/qreports.rs report_lines"
+    },
+    {
+      "name": "New report default name",
+      "group": "reports",
+      "value": "'<Row> <Type>', then ' 2', ' 3'... when taken",
+      "source": "src/app/library.rs default_report_name"
+    },
+    {
+      "name": "Report type after creation",
+      "group": "reports",
+      "value": "Fixed: no Type pull-down; Edit opens Customize (dates, accounts, categories, payees, comparison)",
+      "source": "src/app/qreports.rs quicken_report_view; src/app/library.rs edit_report"
+    },
+    {
+      "name": "Standard reports",
+      "group": "reports",
+      "value": "5: Transactions by Account, Transactions by Category, Payee Summary by Month, Category Summary by Month, Cash Flow Comparison",
+      "source": "src/app/library.rs builtin"
+    },
+    {
+      "name": "Report category folding",
+      "group": "reports",
+      "value": "Carets on Inflows/Outflows (start open) and parent categories (start folded); folded line shows its total; open shows subcategories, (Other) and Total",
+      "source": "src/app/qreports.rs TreeCtx::is_open, tree_rows, caret"
     }
   ]
 }

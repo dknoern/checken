@@ -479,65 +479,90 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   Check hooks: CHECKEN_SORT=<status|date|number|payee|category|amount|balance|account>[-up|-down];
   CHECKEN_SAMPLE=1 shows the sample data in a screenshot run.
 
-## Sorting a report's Details table (Reports, any report)
+## Sorting a report (Transaction reports)
 
-- Every heading of a report's Details table sorts it (Budget Check-In: Category, Budget, Actual,
-  Difference, % used; Monthly Spending: Category, Spent, Share, Per month; Income & Expense:
-  Month, Income, Expenses, Net, Saved; Net Worth: Month end, Assets, Debts, Net worth, Change).
-- First click: names A–Z, months and dates oldest first, amounts and percents largest first.
-  Second click reverses it. A third click goes back to the report's own order (category tree,
-  months in order). The sorted heading is blue with a chevron (down = descending).
-- Cells sort by what they hold: $ amounts and percents as numbers, "December 2026" and
-  12/31/2026 as dates; blanks ("—") always last. Ties keep the report's order.
-- Subcategories stay under their category, sorted among themselves; total rows ("Total income",
-  "Total expenses", "Total") stay where they are, and each stretch between totals sorts on its
-  own, so income and expenses never mix.
-- The sort belongs to the open report: Export and Print use it; opening another report shows
-  that report's own order. Check hook: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_SORT=<column
-  number from 0>[-up|-down].
+- A Transaction report's headings sort it: first click names A–Z, dates oldest first, amounts
+  largest first; second click reverses; a third goes back to the report's own order. The sorted
+  heading is blue with a chevron (down = descending). Blanks ("—") always last; group headings and
+  totals stay where they are and each group sorts on its own. Summary and Comparison reports keep
+  Quicken's category order and don't sort.
+- The sort belongs to the open report: Export and Print use it. Check hook:
+  POCKET_LEDGER_REPORT=open CHECKEN_REPORT_SORT=<column number from 0>[-up|-down].
+- Check hooks: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_BUILTIN=<0..4>;
+  CHECKEN_REPORT_DRILL=<category> (a category line as if clicked).
 
-## Picking a bar in a report chart (Reports, every chart)
+## Quicken report types: Transaction, Summary, Comparison (Reports > New)
 
-- Every report chart's bars can be clicked: Spending by Category (a category), Budget vs. Actual (a
-  category's budget/actual pair), Income vs. Expense (one month's income or expenses bar) and Net
-  Worth (one month-end). The pointer turns into a hand and the hover text says what a click does.
-- The picked bar stays in full colour (columns get a navy outline and their month a light blue
-  band; category rows a light blue band and bold text); the others fade. Its Details row reads in
-  blue.
-- Under the chart a "Transactions: <what was picked>" panel lists the transactions behind it,
-  newest first: Date, Payee, Category ("Split" for a split), Account, Amount, with the dates, the
-  count and their total above. It is 280 points tall to start (or as many lines as there are, when
-  fewer) and scrolls past that; it is scrolled into view on a click. It always keeps that height,
-  even near the bottom of the window.
-  - Resizing: a thin rule runs along the list's top and bottom edges. Under the pointer it turns blue
-    and thicker, a floating grip (a white pill with three lines) follows the pointer along it, and
-    the cursor becomes an up-down arrow. Dragging the bottom edge down (or the top edge up) makes
-    the list taller, the other way shorter, from 120 to 2000 points; a double-click puts back 280.
-    The height is kept for every report until Checken quits. Only the height changes: the panel
-    already fills the page's width. Check hook: CHECKEN_REPORT_LIST_H=<points>.
-  - A category: every transaction in the report's dates with a part in that category or one of
-    its subcategories (a split counts only those parts); transfers and income left out.
-  - Income / Expenses for a month: that whole calendar month's income-category (or
-    expense-category) transactions, as the bar adds them up.
-  - Net Worth for a month: that month's transactions (up to today) apart from transfers between
-    the person's own accounts.
-- Clicking the picked bar again, or Clear, lets it go; changing the dates or opening another
-  report does too. Show in Register opens All Transactions with those dates as Custom Dates and
-  the category (or the Income / Spending tab for a month's income or expenses), with a
-  "‹ Back to <report name>" link above its title that returns to the report as it was (same dates,
-  same picked bar).
-- Details lines: every line that stands for transactions takes a click (totals don't). Under the
-  pointer its first cell turns blue and underlined, with a hand and the tip "Show these
-  transactions"; a note under the panel title says "Click a line to see its transactions."
-  - A category line (Spending, Budget vs. Actual; Uncategorized too): All Transactions,
-    Transactions tab, the report's dates as Custom Dates, that category (its subcategories included).
-  - A month line (Income vs. Expense) or month-end line (Net Worth): All Transactions,
-    Transactions tab, that month's days within the report's dates.
-  Each has the same "‹ Back to <report name>" link. Leaving the register any other way drops it.
-- Check hooks: POCKET_LEDGER_REPORT=open CHECKEN_REPORT_BUILTIN=<0..7>
-  CHECKEN_REPORT_PICK=<category>|<YYYY-MM>[:<0 income, 1 expenses>];
-  CHECKEN_REPORT_DRILL=<category>|<YYYY-MM> (a Details line as if clicked);
-  CHECKEN_REPORT_SCROLL=<points> (scrolls the report down).
+- New opens **Create a Report** with Quicken's three types, each a button with its badge (T blue,
+  S green, C purple) and Quicken's description: Transaction ("View transaction details by category,
+  payee, account, or date."), Summary, Comparison. Tags are left out (Checken has none).
+- Picking one shows **Create a <Type> Report**: Name (filled in as "<Row> <Type>", " 2", " 3"... when
+  taken, until the person types one), Where (My Reports), and grey boxes of choices: Row (Transaction:
+  Category, Payee, Account, Time; Summary and Comparison: Category, Payee); Summary also Column
+  (Time, Account, Payee; Payee is off when the row is Payee) and Time Interval (None, Week, Two
+  Weeks, Half Month, Month, Quarter, Half Year, Year; only with Column Time). Buttons: Cancel,
+  Create New Report (adds it under My Reports, Year to Date, and opens it), Continue to Customize.
+- **Customize** (Continue to Customize, or Edit on an open report): Date range pull-down with its
+  dates, then segmented tabs Accounts / Categories / Payees (plus Advanced for a Comparison: compare
+  with Prior Year Period or Prior Period). Each tab: All / Selected radios, search, and a checkbox
+  list (Accounts grouped Banking/Investing/Property & Debt then by type; Categories as the tree plus
+  Uncategorized and "Transfers between accounts"; Payees with their transaction counts). A heading's
+  box stands for everything under it (a dash when partly ticked). Select All / Clear All; Cancel / OK.
+  OK on a new report adds and opens it; on an open report it changes it.
+- Only these three types exist. The earlier Budget vs. Actual, Spending, Income vs. Expense and Net
+  Worth reports (and their eight standard reports) are gone; a report saved as one of them opens as
+  a Summary report (rows by category) with its name and dates. The sample reports are Monthly
+  Spending (Summary, This Month), This Month's Transactions (Transaction) and Year at a Glance
+  (Summary by Month).
+- A report's type is fixed once made: an open report has no Type pull-down, and Edit (in the library
+  or on the report) opens the report with its Customize window, which changes dates, accounts,
+  categories, payees and the comparison, not the type. Row, Column and Interval can still change.
+- The open report: badge and name, on the right "<Range>: m/d/yyyy - m/d/yyyy" and "All Accounts,
+  N Categories, All Payees". Toolbar: Save (a changed standard report saved under My Reports; the
+  person's own reports save every change at once), Edit (Customize), Duplicate, Print, Export (copy
+  as CSV), Date range on the right. Under it Row, Column (Summary), Interval (Summary by Time,
+  Transaction by Time) and Compare with (Comparison) pull-downs change the report in place.
+- "To date" ranges (Year to Date, This Month, This Year, Last 3/12 Months) stop today. Date range
+  also offers This Year and Last Year.
+- The grid: headings stay at the top and the first column at the left while it scrolls both ways;
+  numbers right-aligned; group headings blue; a rule over each total's amounts; columns spread to
+  fill the width; only rows in view are drawn. Interval headings are two lines ("2026 / JANUARY",
+  "2026 / Q1", "2026 / 1/1–1/7").
+  - **Transaction**: a blue heading per account (in the account list's order), category or payee
+    (A–Z) or period (the interval; Month when None), its transactions oldest first (Date, then three
+    of Payee/Account/Category/Memo, Amount) and "Total <group>", then Total. A linked transfer shows
+    on both accounts' sides with "[Other account]" as its category; split parts are separate lines.
+  - **Summary**: rows by category (Inflows: income categories; Outflows: spending; transfers and
+    the rest by which way the money went; parents with their subcategories indented, "<Parent>
+    (Other)" for its own amount and "Total <Parent>"), or by payee A–Z; columns per interval, account
+    or payee, then Total when there is more than one. Transfers between two included accounts are
+    left out (they only move money).
+  - **Folding (Summary and Comparison by category)**: as Quicken, the Inflows and Outflows sections
+    and every category with subcategories have a caret left of the name (right-pointing when folded,
+    down when open; blue under the pointer). Folded, the line shows its total in each column (a
+    section in bold blue with a rule over the amounts) and nothing under it; open, the line is a
+    heading with its subcategories, "<Parent> (Other)" and "Total <Parent>" under it (sections:
+    their categories and "Total Inflows/Outflows"). Sections start open, parent categories folded.
+    Clicking the caret (or anywhere on a section's name) flips it; a category's name still opens
+    its transactions. Folds last while the report stays open (opening a report starts over); Print
+    of the open report prints it as folded on screen, Export and printing from the list show every
+    line open. Check hook: CHECKEN_REPORT_FOLD=<category or Inflows/Outflows>,... flips those lines.
+  - **Comparison**: the same rows with the earlier period ("2025 / 1/1–12/11"), the report's, the
+    Difference (green up, red down) and the change as a percent of the earlier amount, one decimal
+    ("—" when the earlier amount is 0).
+  - Clicking a line opens its transactions in the register with "‹ Back to <report>": a group or
+    category or payee line over the report's dates (an account line opens that account); a
+    transaction line opens it selected in its account; a Summary cell opens just that interval; a
+    Comparison's earlier column the earlier period. Transaction headings sort; Summary and
+    Comparison keep Quicken's order.
+- Standard Reports has Transaction, Summary and Comparison folders with five reports:
+  Transactions by Account, Transactions by Category, Payee Summary by Month, Category Summary by
+  Month, Cash Flow Comparison (CHECKEN_REPORT_BUILTIN=0..4). Printing prints the title, dates and
+  the table (subcategories indented), no chart.
+- Check hooks: POCKET_LEDGER_REPORT=new [CHECKEN_REPORT_NEW=transaction|summary|comparison] (the
+  chooser, or that type's setup); POCKET_LEDGER_REPORT=customize [CHECKEN_REPORT_BUILTIN=<i>]
+  [CHECKEN_CUSTOMIZE_TAB=0..3]; CHECKEN_REPORT_PERIOD=month|last-month|3|ytd|year|last-year|12|all|
+  custom:YYYY-MM-DD:YYYY-MM-DD.
 
 ## Date range pull-downs (register Dates, report Date range, report editor, Home Recent Transactions)
 
