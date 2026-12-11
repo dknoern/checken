@@ -75,8 +75,16 @@ file.", "No data rows were found in the provided file."
 These were looked for and not found readable in the code, so they are Checken's choices:
 - Lines marked Scheduled are left out (haven't happened). *estimated*
 - Without a Status column, imported lines are Cleared. *estimated*
-- Each file account goes into a same-named account or a new one; kind guessed from the name,
-  then the report title ("Checking Report" → Checking). *estimated*
+- Each file account goes into a same-named account or a new one; kind guessed from the name
+  (visa, amex, card, line of credit, saving, checking, loan…), then, since Quicken's CSV has no
+  account-type column, from its transactions: an account whose money in includes at least 2 card
+  payments (category containing "Credit Card Payment", or payee "Payment Thank You" / "Autopay
+  Payment") making up at least a quarter of its incoming lines is a Credit Card (so "Chase
+  Freedom", "Chase Hyatt", "Chase United", "Quicksilver" import as cards); then the report title
+  ("Checking Report" → Checking); otherwise Checking. *estimated*
+- Edit Account offers every account type; switching between an owed kind (Credit Card, Loan) and
+  any other flips the balance field's sign, so -177.00 in Checking shows as 177.00 owed and the
+  balance stays the same.
 - "Live Opening Balance"/"Adjustment" lines become a new account's starting balance. *from the sample*
 - Transfer lines (Transfer, Transfer:…, Credit Card Payment, [Account]) pair across accounts on
   the same day, then within 3 days, into one linked transfer; they stay out of spending,
@@ -161,6 +169,20 @@ with Quicken's Web Connect header):
 - No categories in the file: a payee the person categorised before gets that category when
   the money goes the same way; otherwise Uncategorized.
 - Then the same preview, duplicate check (account, date, amount) and safety copy as CSV import.
+
+### Quicken Transfer Files (QXF) and other unreadable files
+
+- Quicken for Mac's File > Export > Quicken Transfer Format (QXF) writes an encrypted file (the
+  person's export reads as random bytes from its first byte, about 8.0 bits of entropy per byte;
+  no header, zip, XML or OFX inside), so only Quicken can open it. Checken can't import it.
+- The Bank or Brokerage File and Quicken CSV File dialogs still list .qxf files (they were greyed
+  out before), so picking one explains instead of silently refusing.
+- Picking a .qxf (or any file that isn't text: more than 1% zero or control bytes in its first
+  64 KB) opens "Quicken Transfer Files can't be imported" (or "This file can't be imported"),
+  with the steps: in Quicken select All Transactions (or one account), File > Export > Register
+  Transactions to CSV File…, then File > Import > Quicken CSV File… in Checken. Its "Import
+  Quicken CSV File…" button opens that dialog; OK, Escape or Return closes it. Nothing is imported.
+- Check hook: CHECKEN_IMPORT=<file> with CHECKEN_IMPORT_BANK=1 opens it as a bank file.
 
 ## Sample data and Purge All Data (developer tool; File > Purge All Data…, ⋯ menu)
 

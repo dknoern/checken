@@ -395,11 +395,19 @@ impl App {
             ui.end_row();
 
             form_label(ui, "Account Type:");
+            let was_owed = is_owed(f.kind);
             egui::ComboBox::from_id_salt("acct_kind").selected_text(f.kind.label()).width(300.0).show_ui(ui, |ui| {
                 for k in &kinds {
                     ui.selectable_value(&mut f.kind, *k, k.label());
                 }
             });
+            // Checking → Credit Card: a balance of -177.00 becomes 177.00 owed
+            // (and back), so the account's balance stays the same.
+            if is_owed(f.kind) != was_owed
+                && let Ok(v) = f.balance.trim().replace([',', '$'], "").parse::<f64>()
+            {
+                f.balance = format!("{:.2}", -v);
+            }
             ui.end_row();
 
             form_label(ui, "On This Date:");

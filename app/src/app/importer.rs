@@ -23,6 +23,25 @@ pub enum Source {
     BankFile,
 }
 
+/// Why a picked file can't be imported, shown in its own window.
+pub struct ImportNotice {
+    file: String,
+    /// A Quicken Transfer File (QXF), rather than some other unreadable file.
+    qxf: bool,
+}
+
+/// True for a file that isn't text: an encrypted or packed file such as a
+/// Quicken Transfer File. Text files (CSV, QFX, OFX) have no zero bytes and
+/// are nearly all valid UTF-8 or plain Latin text.
+fn looks_binary(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64 * 1024)];
+    if head.is_empty() {
+        return false;
+    }
+    let odd = head.iter().filter(|&&b| b == 0 || (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c))).count();
+    odd * 100 > head.len()
+}
+
 /// 12794 → "12,794".
 fn count(n: usize) -> String {
     let s = n.to_string();
@@ -51,7 +70,10 @@ impl App {
         };
         let dialog = rfd::FileDialog::new().set_title(title).set_directory(super::filemenu::documents_dir());
         let dialog = match source {
-            Source::BankFile => dialog.add_filter("Bank file (QFX, OFX)", &["qfx", "QFX", "ofx", "OFX", "qbo", "QBO"]),
+            // QXF is listed so a Quicken Transfer File can be picked: it can't be
+            // read, but picking it explains what to export from Quicken instead.
+            Source::BankFile => dialog.add_filter("Bank file (QFX, OFX)", &["qfx", "QFX", "ofx", "OFX", "qbo", "QBO", "qxf", "QXF"]),
+            Source::Quicken => dialog.add_filter("CSV file", &["csv", "CSV", "txt", "qxf", "QXF"]),
             _ => dialog.add_filter("CSV file", &["csv", "CSV", "txt"]),
         };
         let picked = dialog.pick_file();
@@ -63,7 +85,12 @@ impl App {
     /// Reads a CSV file and opens the import preview (or says why it can't).
     pub(super) fn load_import(&mut self, path: &std::path::Path, source: Source) {
         let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let qxf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("qxf"));
         let text = match std::fs::read(path) {
+            Ok(bytes) if qxf || looks_binary(&bytes) => {
+                self.import_notice = Some(ImportNotice { file, qxf });
+                return;
+            }
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(e) => {
                 self.status = format!("Couldn't open {file}: {e}");
@@ -144,6 +171,85 @@ impl App {
         }
         msg.push('.');
         self.status = msg;
+    }
+
+    /// "This file can't be imported": what the file is and what to export
+    /// from Quicken instead.
+    pub(super) fn import_notice_dialog(&mut self, ctx: &egui::Context) {
+        let Some(n) = self.import_notice.as_ref() else { return };
+        let (title, what) = if n.qxf {
+            (
+                "Quicken Transfer Files can't be imported",
+                format!(
+                    "\u{201c}{}\u{201d} is a Quicken Transfer File (QXF). Quicken encrypts these files so that only another copy of Quicken can open them, so Checken can't read the transactions inside.",
+                    n.file
+                ),
+            )
+        } else {
+            (
+                "This file can't be imported",
+                format!(
+                    "\u{201c}{}\u{201d} isn't a text file Checken can read. Checken imports bank files (QFX, OFX) and CSV files exported from Quicken, Mint and Fidelity.",
+                    n.file
+                ),
+            )
+        };
+        let steps: [(&str, &str); 3] = [
+            ("1.", "In Quicken, select All Transactions (or one account) in the sidebar."),
+            ("2.", "Choose File \u{203a} Export \u{203a} Register Transactions to CSV File\u{2026} and save the file."),
+            ("3.", "In Checken, choose File \u{203a} Import \u{203a} Quicken CSV File\u{2026} and pick that file."),
+        ];
+        let mut close = false;
+        let mut open_csv = false;
+        let width = 520.0;
+        egui::Modal::new(egui::Id::new("import_notice")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_width(width - 52.0);
+                ui.label(RichText::new(title).size(22.0).color(NAVY));
+                ui.add_space(10.0);
+                ui.label(RichText::new(what).size(14.0));
+                ui.add_space(12.0);
+                ui.label(RichText::new("To bring your Quicken transactions into Checken:").size(14.0).strong());
+                ui.add_space(4.0);
+                for (num, step) in steps {
+                    ui.horizontal_top(|ui| {
+                        ui.add_sized([18.0, 18.0], egui::Label::new(RichText::new(num).size(14.0).color(MUTED)));
+                        ui.add(egui::Label::new(RichText::new(step).size(14.0)).wrap());
+                    });
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Payees, categories and memos come along in the CSV file. For one bank account you can also download a QFX file from your bank's website and import it with Bank or Brokerage File.")
+                        .size(13.0)
+                        .color(MUTED),
+                );
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let b = egui::Button::new(RichText::new("Import Quicken CSV File\u{2026}").size(15.0).color(Color32::WHITE))
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(200.0, 30.0))
+                        .corner_radius(6.0);
+                    if ui.add(b).clicked() {
+                        open_csv = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("OK").size(15.0)).min_size(egui::vec2(80.0, 30.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+            close = true;
+        }
+        if open_csv {
+            self.import_notice = None;
+            self.choose_import(Source::Quicken);
+        } else if close {
+            self.import_notice = None;
+        }
     }
 
     /// The import preview: what's in the file, where each account goes, and Import.

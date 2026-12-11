@@ -523,6 +523,36 @@
       "group": "subscriptions",
       "value": "Opens it selected in its account's register with Back to Subscriptions",
       "source": "src/app/subs.rs SubsAct::OpenTxn; src/app/register.rs back_subs"
+    },
+    {
+      "name": "QXF import",
+      "group": "import",
+      "value": "Not imported: Quicken encrypts QXF files; a window explains and points to File > Export > Register Transactions to CSV File then Import > Quicken CSV File",
+      "source": "src/app/importer.rs import_notice_dialog"
+    },
+    {
+      "name": "QXF in import dialogs",
+      "group": "import",
+      "value": "Bank or Brokerage File and Quicken CSV File dialogs list .qxf so it can be picked",
+      "source": "src/app/importer.rs choose_import"
+    },
+    {
+      "name": "Unreadable import file",
+      "group": "import",
+      "value": "More than 1% zero/control bytes in the first 64 KB: 'This file can't be imported'",
+      "source": "src/app/importer.rs looks_binary"
+    },
+    {
+      "name": "CSV import card detection",
+      "group": "import",
+      "value": "Name without kind words + >=2 incoming card payments that are >=25% of incoming lines -> Credit Card",
+      "source": "src/import.rs cards_by_payments"
+    },
+    {
+      "name": "Edit Account type change",
+      "group": "accounts",
+      "value": "Switching owed/not-owed kind flips the balance field sign; balance unchanged",
+      "source": "src/app/accounts.rs account form"
     }
   ]
 }

@@ -169,6 +169,39 @@ fn kind_from_words(s: &str) -> Option<AccountKind> {
     }
 }
 
+/// Money coming into an account as a card payment: Quicken's "Credit Card
+/// Payment" category, or a card issuer's "Payment Thank You" line.
+fn is_card_payment(r: &CsvRow) -> bool {
+    if r.amount <= 0.0 {
+        return false;
+    }
+    let cat = r.category.to_lowercase();
+    let payee = r.payee.to_lowercase();
+    cat.contains("credit card payment")
+        || ["payment thank you", "payment - thank you", "payment-thank you", "autopay payment", "automatic payment - thank"].iter().any(|w| payee.contains(w))
+}
+
+/// Accounts whose name doesn't say what they are ("Chase Freedom",
+/// "Quicksilver") but whose money in is mostly card payments: credit cards.
+/// Quicken's CSV export has no account-type column, so this is read from the
+/// transactions: at least two incoming card payments, and at least a quarter
+/// of everything coming in.
+fn cards_by_payments(rows: &[CsvRow], accounts: &[String], fallback: &str) -> BTreeMap<String, AccountKind> {
+    let mut seen: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for r in rows.iter().filter(|r| r.amount > 0.0) {
+        let name = if r.account.is_empty() { fallback } else { r.account.as_str() };
+        let e = seen.entry(name).or_default();
+        e.0 += 1;
+        e.1 += is_card_payment(r) as usize;
+    }
+    accounts
+        .iter()
+        .filter(|a| kind_from_words(a).is_none())
+        .filter(|a| seen.get(a.as_str()).is_some_and(|&(incoming, payments)| payments >= 2 && payments * 4 >= incoming))
+        .map(|a| (a.clone(), AccountKind::CreditCard))
+        .collect()
+}
+
 /// A sensible kind for an account the import will create.
 pub fn guess_kind(name: &str, hint: Option<AccountKind>) -> AccountKind {
     kind_from_words(name).or(hint).unwrap_or(AccountKind::Checking)
@@ -409,6 +442,7 @@ pub fn parse(text: &str, fallback_account: &str) -> Result<Parsed, String> {
         return Err("No data rows were found in the provided file.".into());
     }
     let masks: BTreeMap<String, String> = accounts.iter().filter_map(|a| mask_in_name(a).map(|m| (a.clone(), m))).collect();
+    let account_kinds = cards_by_payments(&rows, &accounts, fallback_account);
     Ok(Parsed {
         rows,
         skipped,
@@ -416,7 +450,7 @@ pub fn parse(text: &str, fallback_account: &str) -> Result<Parsed, String> {
         kind_hint,
         accounts,
         date_format: format.unwrap_or(DateFormat::MonthDayYear2),
-        account_kinds: BTreeMap::new(),
+        account_kinds,
         masks,
         synthetic_openings: Default::default(),
     })
@@ -949,5 +983,17 @@ Total Inflows:,,,,,,2611958.04\nTotal Outflows:,,,,,,-2592549.25\nNet Total:,  1
         assert_eq!(p.rows[1].amount, 2000.0);
         assert_eq!(p.rows[1].memo, "Tags: work");
         assert_eq!(guess_kind("Rewards Visa", None), AccountKind::CreditCard);
+        // Card names without a card word: told apart by their payments coming in.
+        let text = "All Transactions Report Created: 2026-12-10\n,\n,\"Scheduled\",\"Split\",\"Date\",\"Check #\",\"Payee/Security\",\"Category\",\"Amount\",\"Account\"\n\
+,,,\"12/01/2026\",,\"Hotel\",\"Travel\",\"-200.00\",\"Chase Hyatt\"\n\
+,,,\"11/05/2026\",,\"Chase\",\"Transfer:Credit Card Payment\",\"150.00\",\"Chase Hyatt\"\n\
+,,,\"10/05/2026\",,\"Chase\",\"Transfer:Credit Card Payment\",\"90.00\",\"Chase Hyatt\"\n\
+,,,\"11/05/2026\",,\"Chase\",\"Transfer:Credit Card Payment\",\"-150.00\",\"Main Checking\"\n\
+,,,\"11/01/2026\",,\"Payroll\",\"Paycheck\",\"2000.00\",\"Main Checking\"\n\
+,,,\"11/02/2026\",,\"Refund\",\"Shopping\",\"20.00\",\"Inbound\"\n";
+        let p = parse(text, "X").unwrap();
+        assert_eq!(p.account_kinds.get("Chase Hyatt"), Some(&AccountKind::CreditCard));
+        assert_eq!(p.account_kinds.get("Main Checking"), None);
+        assert_eq!(p.account_kinds.get("Inbound"), None);
     }
 }

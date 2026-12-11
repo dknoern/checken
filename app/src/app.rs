@@ -132,6 +132,9 @@ struct App {
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
+    /// "Can't import this file": a Quicken Transfer File (QXF) or another file
+    /// Checken can't read, with what to export from Quicken instead.
+    import_notice: Option<importer::ImportNotice>,
     /// Duplicate imported transactions waiting for the person to confirm.
     pending_dedupe: Option<Vec<u64>>,
     /// An account waiting for the person to confirm Delete….
@@ -266,6 +269,7 @@ impl App {
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
             pending_import: None,
+            import_notice: None,
             pending_dedupe: None,
             pending_delete_account: None,
             plaid: Default::default(),
@@ -284,7 +288,8 @@ impl App {
         // CHECKEN_IMPORT=<file.csv> opens the import preview for that file at
         // start (handy for screenshots); CHECKEN_IMPORT_APPLY=1 also imports it.
         if let Some(path) = std::env::var_os("CHECKEN_IMPORT") {
-            app.load_import(std::path::Path::new(&path), importer::Source::Quicken);
+            let src = if std::env::var("CHECKEN_IMPORT_BANK").as_deref() == Ok("1") { importer::Source::BankFile } else { importer::Source::Quicken };
+            app.load_import(std::path::Path::new(&path), src);
             if std::env::var("CHECKEN_IMPORT_APPLY").as_deref() == Ok("1") {
                 if let Some(p) = app.pending_import.take() {
                     app.finish_import(p);
@@ -1177,6 +1182,7 @@ impl eframe::App for App {
         self.plaid_dialogs(&ctx);
         self.category_dialog(&ctx);
         self.import_dialog(&ctx);
+        self.import_notice_dialog(&ctx);
         self.dedupe_dialog(&ctx);
         self.delete_account_dialog(&ctx);
 
