@@ -93,6 +93,7 @@ impl App {
         let rolled_actual = roll_up(&actual);
         let mut changes: Vec<(String, f64)> = Vec::new();
         let mut fold: Option<String> = None;
+        let mut show: Option<String> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (kind, title) in [(CatKind::Expense, "Expenses"), (CatKind::Income, "Income")] {
                 panel(ui, title, |ui| {
@@ -116,8 +117,11 @@ impl App {
                                 continue;
                             }
                             let kids = self.ledger.has_subcategories(&c.name);
-                            if tree_name(ui, &c.name, kids, !self.cat_collapsed.contains(&c.name)) {
-                                fold = Some(c.name.clone());
+                            let tip = format!("Show this category's transactions for {}", m0.format("%B %Y"));
+                            match tree_name(ui, &c.name, kids, !self.cat_collapsed.contains(&c.name), &tip) {
+                                TreeClick::Fold => fold = Some(c.name.clone()),
+                                TreeClick::Open => show = Some(c.name.clone()),
+                                TreeClick::None => {}
                             }
                             let buf = self.budget_buf.entry(c.name.clone()).or_default();
                             let edit = egui::TextEdit::singleline(buf).hint_text("0.00").align(Align2::RIGHT_CENTER).min_size(egui::vec2(90.0, 0.0));
@@ -148,6 +152,10 @@ impl App {
                 ui.add_space(10.0);
             }
         });
+        if let Some(name) = show {
+            self.budget_category_txns(name, m0);
+            return;
+        }
         if let Some(name) = fold {
             if !self.cat_collapsed.remove(&name) {
                 self.cat_collapsed.insert(name);
@@ -169,6 +177,16 @@ impl App {
             self.dirty = true;
             self.budget_buf_month = None;
         }
+    }
+
+    /// A category's name on the Budgets page: All Transactions for that month,
+    /// only that category (with its subcategories), and "‹ Back to Budgets".
+    pub(super) fn budget_category_txns(&mut self, name: String, month: NaiveDate) {
+        let had_home = self.view == View::Budget && self.back_home.is_some();
+        self.drill_down(register::DateFilter::Custom(month, last_of_month(month)), None, None);
+        self.reg_tab = register::RegTab::Transactions;
+        self.cat_filter = Some(name);
+        self.back_budget = Some((month, had_home));
     }
 
     /// Whether a category is hidden because one of its parents is folded.
@@ -200,22 +218,38 @@ impl App {
 }
 
 /// A category's name cell: indented by how deep it sits, with a fold arrow on
-/// a category that has subcategories (bold, as a parent). Returns true when
-/// the arrow (or the parent's name) was clicked to fold or unfold it.
-pub(super) fn tree_name(ui: &mut egui::Ui, name: &str, has_kids: bool, open: bool) -> bool {
-    let mut clicked = false;
+/// a category that has subcategories (bold, as a parent). The arrow folds or
+/// unfolds it; the name is a link to the category's transactions.
+pub(super) fn tree_name(ui: &mut egui::Ui, name: &str, has_kids: bool, open: bool, tip: &str) -> TreeClick {
+    let mut clicked = TreeClick::None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add_space(cat_depth(name) as f32 * 22.0);
         let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), if has_kids { Sense::click() } else { Sense::hover() });
         if has_kids {
             chevron(ui, r.center(), open);
-            clicked |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { "Fold away its subcategories" } else { "Show its subcategories" }).clicked() {
+                clicked = TreeClick::Fold;
+            }
         }
         let text = if has_kids { RichText::new(cat_leaf(name)).strong() } else { RichText::new(cat_leaf(name)) };
-        let l = ui.add(egui::Label::new(text).sense(if has_kids { Sense::click() } else { Sense::hover() }));
-        let l = if cat_depth(name) > 0 { l.on_hover_text(name) } else { l };
-        clicked |= has_kids && l.clicked();
+        let id = ui.next_auto_id();
+        let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+        let text = if hovered { text.underline().color(ACCENT) } else { text };
+        let l = ui.add(egui::Label::new(text).sense(Sense::click()));
+        let l = l.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let l = if cat_depth(name) > 0 { l.on_hover_text(format!("{name}: {tip}")) } else { l.on_hover_text(tip) };
+        if l.clicked() {
+            clicked = TreeClick::Open;
+        }
     });
     clicked
+}
+
+/// What was clicked in a category's name cell.
+#[derive(PartialEq)]
+pub(super) enum TreeClick {
+    None,
+    Fold,
+    Open,
 }

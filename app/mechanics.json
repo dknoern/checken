@@ -405,6 +405,12 @@
       "source": "src/app/budget.rs budget"
     },
     {
+      "name": "Budgets category click",
+      "group": "budget",
+      "value": "All Transactions, Transactions tab, Custom Dates = the budget month, that category (with subcategories); '‹ Back to Budgets' returns to that month",
+      "source": "src/app/budget.rs budget_category_txns"
+    },
+    {
       "name": "Report Details line click",
       "group": "reports",
       "value": "Category/payee/group line opens All Transactions (Custom Dates) with Back to <report>; account line opens that account; transaction line opens it selected; Summary cell opens its interval",
@@ -497,7 +503,7 @@
     {
       "name": "Multi-select",
       "group": "register",
-      "value": "Cmd-click toggles a line, Shift-click selects a range from the selected line, Cmd-A selects all showing, Escape clears",
+      "value": "Cmd-click toggles a line, Shift-click selects a range from the selected line, Cmd-A selects all showing, Escape clears; selected lines form one solid blue block with no gaps between rows",
       "source": "src/app/register.rs register_table"
     },
     {

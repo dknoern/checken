@@ -132,6 +132,9 @@ struct App {
     /// With back_home: a transaction opened from the Subscriptions tab, and the
     /// accounts that tab showed (an account, or a heading), to go back to.
     back_subs: Option<(Option<u32>, Option<Scope>)>,
+    /// With back_home: a category's transactions opened from the Budgets page
+    /// (its month, and whether Budgets itself had "Back to Home"), to go back to.
+    back_budget: Option<(NaiveDate, bool)>,
     /// The Transactions tab showing one subscription's transactions only:
     /// (the service's name, its transaction ids). Clear Filters, its ✕ or
     /// another register lets it go.
@@ -308,6 +311,7 @@ impl App {
             back_home: None,
             back_report: None,
             back_subs: None,
+            back_budget: None,
             svc_filter: None,
             multi: BTreeSet::new(),
             ledger_gen: 0,
@@ -405,6 +409,11 @@ impl App {
                     app.go(View::Budget);
                     app.back_home = Some(None);
                 }
+                // budgetcat:<name>, as a click on that category on the Budgets page (this month).
+                Some(("budgetcat", c)) => {
+                    app.go(View::Budget);
+                    app.budget_category_txns(c.to_string(), first_of_month(today()));
+                }
                 // account:<name>, as a click on that line of Account Balances.
                 Some(("account", n)) => {
                     if let Some(id) = app.ledger.accounts.iter().find(|a| a.name == n).map(|a| a.id) {
@@ -439,6 +448,7 @@ impl App {
             self.back_home = None;
             self.back_report = None;
             self.back_subs = None;
+            self.back_budget = None;
             self.svc_filter = None;
             self.multi.clear();
         }
@@ -450,6 +460,7 @@ impl App {
         self.back_home = None;
         self.back_report = None;
         self.back_subs = None;
+        self.back_budget = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -469,6 +480,7 @@ impl App {
         self.back_home = None;
         self.back_report = None;
         self.back_subs = None;
+        self.back_budget = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);

@@ -358,6 +358,7 @@ impl App {
         self.back_home = Some(None);
         self.back_report = None;
         self.back_subs = None;
+        self.back_budget = None;
     }
 
     /// Opens a transaction picked on the dashboard in its account's register,
@@ -382,6 +383,7 @@ impl App {
         self.back_home = Some(Some(account));
         self.back_report = None;
         self.back_subs = None;
+        self.back_budget = None;
     }
 
     /// The "Back to Home" link: the dashboard again, the transaction that was

@@ -356,7 +356,8 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - ⌘-click a line adds it to the selection (or takes it out); Shift-click selects every line from
   the selected one to the clicked one, in the order showing; ⌘A (with no field being typed in)
   selects every line showing. A plain click selects just that line again; Escape lets the group
-  go. Selected lines are dark blue with white text (a transfer is highlighted on both its lines).
+  go. Selected lines are dark blue with white text (a transfer is highlighted on both its lines). Neighbouring selected
+  lines join into one solid blue block, with no white gap between them.
 - With two or more selected, the status line reads "<n> transactions selected (<total>). Edit
   changes them all; Delete removes them." Split is off.
 - Edit opens Transaction Info: "Changes the ticked fields on all <n> selected transactions." and
@@ -753,6 +754,13 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   "View Budget" moved up to the title line; it opens the Budgets page at the last month shown (never
   past this month) with a "‹ Back to Home" link above its title. Check hooks:
   CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>; CHECKEN_HOME_DRILL=budget:now.
+- Budgets page, a category's name: a link (blue and underlined under the pointer, a hand, tip "Show
+  this category's transactions for December 2026"). It opens All Transactions on the Transactions
+  tab with Custom Dates = that month (first to last day), All Accounts, that category in the
+  Category pull-down (a parent takes in its subcategories, as the Budget figures do) and Any
+  Status, with "‹ Back to Budgets" above the title. Back to Budgets returns to the same month (and
+  its "‹ Back to Home" link, if it had one); folded categories stay folded. A parent's fold arrow
+  alone folds or unfolds it now. Check hook: CHECKEN_HOME_DRILL=budgetcat:<category> (this month).
 - Budget bars: the actual part of each bar (the green income fill, the blue, or red when over,
   expenses fill, plus its amount when that sits beside the fill) takes a click. Under the pointer the
   fill darkens (an amount beside it turns blue and underlined), with a hand and a tip ("Show the

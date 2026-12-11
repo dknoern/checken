@@ -531,6 +531,15 @@ impl App {
                     }
                     self.reg_tab = RegTab::Subscriptions;
                 }
+            } else if let Some((month, had_home)) = self.back_budget {
+                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Budgets").size(14.0).color(ACCENT)).frame(false));
+                if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Return to the budget for {}", month.format("%B %Y"))).clicked() {
+                    self.go(View::Budget);
+                    self.budget_month = month;
+                    if had_home {
+                        self.back_home = Some(None);
+                    }
+                }
             } else if let Some(name) = self.back_report.clone() {
                 let back = ui.add(egui::Button::new(RichText::new(format!("‹  Back to {name}")).size(14.0).color(ACCENT)).frame(false));
                 if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the report").clicked() {
@@ -1046,7 +1055,11 @@ impl App {
                             let right = if col == last_col { sel_clip.right() } else { cell.right() };
                             let mut p = ui.painter().clone();
                             p.set_clip_rect(sel_clip);
-                            p.rect_filled(egui::Rect::from_x_y_ranges(left..=right, cell.y_range()), 0.0, entry::EDIT_BLUE);
+                            // Reach half the row spacing up and down (as the grid's stripes do), so
+                            // neighbouring selected rows join into one solid block like Quicken's.
+                            let gap = ui.spacing().item_spacing.y / 2.0 + 0.5;
+                            let ys = egui::Rangef::new(cell.top() - gap, cell.bottom() + gap);
+                            p.rect_filled(egui::Rect::from_x_y_ranges(left..=right, ys), 0.0, entry::EDIT_BLUE);
                         }
                         col += 1;
                     };
