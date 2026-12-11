@@ -489,6 +489,42 @@
       "source": "src/app/subs.rs SubsAct::OpenTxn; src/app/register.rs back_subs"
     },
     {
+      "name": "Register lines and balances recompute",
+      "group": "register",
+      "value": "Kept between frames; recomputed on a data change (saved-change count + numeric fingerprint) or a filter/sort/accounts/day change",
+      "source": "src/app/register.rs visible_rows, ledger_stamp, balances"
+    },
+    {
+      "name": "Multi-select",
+      "group": "register",
+      "value": "Cmd-click toggles a line, Shift-click selects a range from the selected line, Cmd-A selects all showing, Escape clears",
+      "source": "src/app/register.rs register_table"
+    },
+    {
+      "name": "Transaction Info (edit several)",
+      "group": "register",
+      "value": "Ticked fields only: Payee, Category, Transfer to, Memo/Notes; split lines keep categories; category and transfer exclusive",
+      "source": "src/app/multiedit.rs apply_multi_edit"
+    },
+    {
+      "name": "Category field search",
+      "group": "register",
+      "value": "Case-insensitive 'contains' on the full category name (and Uncategorized, Transfer: <account>), A-Z, match in bold; first match highlighted",
+      "source": "src/app/entry.rs category_field, match_at"
+    },
+    {
+      "name": "Category field recently used",
+      "group": "register",
+      "value": "5 categories, latest by date",
+      "source": "src/app/entry.rs recent_categories"
+    },
+    {
+      "name": "Category field settle on leaving",
+      "group": "register",
+      "value": "Empty -> Uncategorized; exact name (any case); else highlighted match; else unchanged",
+      "source": "src/app/entry.rs settle_category"
+    },
+    {
       "name": "Subscriptions show in Transactions",
       "group": "subscriptions",
       "value": "Double-click a service (or its panel button / right-click item): Transactions tab, same accounts, the year's dates, only that service's transactions",

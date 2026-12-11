@@ -177,11 +177,29 @@ impl StatusFilter {
 }
 
 /// One line of the register: a transaction as seen from one account.
+#[derive(Clone, Copy)]
 pub struct Row {
     pub txn: usize,
     pub account: u32,
     pub amount: f64,
     pub balance: f64,
+}
+
+/// What the register's lines were worked out from (see App::visible_rows).
+#[derive(Clone, PartialEq)]
+pub struct RowsKey {
+    stamp: (u64, u64),
+    acct: Option<u32>,
+    scope: Option<Scope>,
+    tab: RegTab,
+    cat: Option<String>,
+    date: DateFilter,
+    status: StatusFilter,
+    search: String,
+    sort: (SortCol, bool),
+    svc: Option<(String, usize, Option<u64>)>,
+    use_cat: bool,
+    day: NaiveDate,
 }
 
 /// One category's share in the Spending / Income chart.
@@ -307,8 +325,109 @@ impl App {
         }
     }
 
-    /// The register lines that pass the filters, newest first.
+    /// The register lines that pass the filters, newest first. Kept from the
+    /// last time until the data, the accounts shown, a filter or the sort
+    /// changes: working them out again on every frame (each click or pointer
+    /// move) made clicking from line to line slow with many transactions.
     pub(super) fn visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
+        // While a change waits to be saved, work them out fresh.
+        if self.dirty {
+            return self.find_visible_rows(use_cat_filter);
+        }
+        let key = RowsKey {
+            stamp: self.frame_stamp.get(),
+            acct: self.acct_filter,
+            scope: self.scope,
+            tab: self.reg_tab,
+            cat: self.cat_filter.clone(),
+            date: self.date_filter,
+            status: self.status_filter,
+            search: self.search.clone(),
+            sort: self.reg_sort,
+            svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
+            use_cat: use_cat_filter,
+            day: today(),
+        };
+        if let Some((k, rows)) = self.rows_cache.borrow().iter().find(|(k, _)| *k == key) {
+            let _ = k;
+            return rows.clone();
+        }
+        let rows = self.find_visible_rows(use_cat_filter);
+        let mut cache = self.rows_cache.borrow_mut();
+        // One set with the category filter and one without (the chart's).
+        cache.retain(|(k, _)| k.use_cat != use_cat_filter);
+        cache.push((key, rows.clone()));
+        rows
+    }
+
+    /// A quick check of what the transactions and accounts are: how many,
+    /// and their ids, amounts, dates, accounts, transfers and status, plus
+    /// the count of saved changes. Catches a change even if it wasn't saved yet.
+    pub(super) fn ledger_stamp(&self) -> (u64, u64) {
+        let mut h: u64 = self.ledger.transactions.len() as u64 ^ ((self.ledger.categories.len() as u64) << 40);
+        let mut mix = |v: u64| {
+            h = (h.rotate_left(7) ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for t in &self.ledger.transactions {
+            use chrono::Datelike;
+            mix(t.id);
+            mix(t.amount.to_bits());
+            mix(((t.account as u64) << 32) | t.transfer.map_or(0, |x| x as u64 + 1));
+            mix(((t.date.num_days_from_ce() as u64) << 8) | t.cleared as u64);
+        }
+        for a in &self.ledger.accounts {
+            mix(a.id as u64);
+            mix(a.opening_balance.to_bits());
+            mix(a.closed as u64);
+        }
+        (self.ledger_gen, h)
+    }
+
+    /// Every account's balance and cleared balance, worked out in one pass
+    /// and kept until the transactions or accounts change.
+    fn balances(&self) -> std::rc::Rc<std::collections::HashMap<u32, (f64, f64)>> {
+        let stamp = self.frame_stamp.get();
+        if !self.dirty
+            && let Some((k, m)) = self.bal_cache.borrow().as_ref()
+            && *k == stamp
+        {
+            return m.clone();
+        }
+        let mut m: std::collections::HashMap<u32, (f64, f64)> = self.ledger.accounts.iter().map(|a| (a.id, (a.opening_balance, a.opening_balance))).collect();
+        for t in &self.ledger.transactions {
+            let cleared = t.cleared != Cleared::No;
+            if let Some(b) = m.get_mut(&t.account) {
+                b.0 += t.amount;
+                if cleared {
+                    b.1 += t.amount;
+                }
+            }
+            if let Some(x) = t.transfer
+                && x != t.account
+                && let Some(b) = m.get_mut(&x)
+            {
+                b.0 -= t.amount;
+                if cleared {
+                    b.1 -= t.amount;
+                }
+            }
+        }
+        let m = std::rc::Rc::new(m);
+        *self.bal_cache.borrow_mut() = Some((stamp, m.clone()));
+        m
+    }
+
+    /// An account's balance (the same as Ledger::balance, kept between frames).
+    pub(super) fn bal(&self, id: u32) -> f64 {
+        self.balances().get(&id).map_or(0.0, |b| b.0)
+    }
+
+    /// An account's cleared balance (the same as Ledger::cleared_balance, kept between frames).
+    pub(super) fn cleared_bal(&self, id: u32) -> f64 {
+        self.balances().get(&id).map_or(0.0, |b| b.1)
+    }
+
+    fn find_visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
         let needle = self.search.to_lowercase();
         let mut rows = self.all_rows();
         rows.retain(|r| {
@@ -382,20 +501,20 @@ impl App {
             Some(a) => (
                 a.name.clone(),
                 {
-                    let base = format!("{} account  ·  cleared balance {}", a.kind.label(), money(self.ledger.cleared_balance(a.id)));
+                    let base = format!("{} account  ·  cleared balance {}", a.kind.label(), money(self.cleared_bal(a.id)));
                     match self.plaid_note(a.id) {
                         Some(n) => format!("{base}  ·  {n}"),
                         None => base,
                     }
                 },
                 "Balance",
-                self.ledger.balance(a.id),
+                self.bal(a.id),
             ),
             None => {
                 let ids: Vec<u32> = self.ledger.accounts.iter().filter(|a| self.in_scope(a)).map(|a| a.id).collect();
                 let n = ids.len();
                 let title = self.scope.map_or("All Transactions", |s| s.title()).to_string();
-                let total: f64 = ids.iter().map(|id| self.ledger.balance(*id)).sum();
+                let total: f64 = ids.iter().map(|id| self.bal(*id)).sum();
                 let plural = if n == 1 { "account" } else { "accounts" };
                 (title, format!("Account Group ({n} {plural})"), "Total", total)
             }
@@ -777,11 +896,14 @@ impl App {
 
     fn register_table(&mut self, ui: &mut egui::Ui, rows: &[Row]) {
         let all = self.acct_filter.is_none();
-        let mut clicked: Option<(u64, u32)> = None;
+        let mut clicked: Option<(u64, u32, usize)> = None;
         let mut double: Option<(u64, u32)> = None;
+        // Where the Category column is, so a double-click there starts in the category field.
+        let mut cat_column: Option<egui::Rangef> = None;
         let mut toggle: Option<usize> = None;
         let selected = self.selected;
         let selected_acct = self.selected_acct;
+        let multi = self.multi.clone();
         // The row being edited replaces its line; a new one goes on top.
         let mut form = self.form.take();
         let mut items: Vec<Option<usize>> = (0..rows.len()).map(Some).collect();
@@ -910,7 +1032,11 @@ impl App {
                     let being_edited = form.as_ref().and_then(|f| f.editing) == Some(t.id);
                     // The selected line is a solid dark-blue band with white text,
                     // the same as a selected report.
-                    let hl = selected == Some(t.id) && selected_acct.is_none_or(|a| a == r.account) && !being_edited;
+                    let hl = if multi.len() > 1 {
+                        multi.contains(&t.id) && !being_edited
+                    } else {
+                        selected == Some(t.id) && selected_acct.is_none_or(|a| a == r.account) && !being_edited
+                    };
                     let last_col = if all { 7 } else { 6 };
                     let mut col = 0;
                     let mut band = |ui: &egui::Ui| {
@@ -963,6 +1089,7 @@ impl App {
                     });
                     row.col(|ui| {
                         band(ui);
+                        cat_column = Some(ui.max_rect().x_range());
                         if t.category.is_empty() && t.transfer.is_none() {
                             ui.label(italic("Uncategorized").color(soft));
                         } else {
@@ -1003,12 +1130,30 @@ impl App {
                     if resp.double_clicked() {
                         double = Some((t.id, r.account));
                     } else if resp.clicked() {
-                        clicked = Some((t.id, r.account));
+                        clicked = Some((t.id, r.account, ri));
                     }
                 });
             });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             out.cancel = true;
+            // With no line being edited, Escape lets a group of lines go.
+            if form.is_none() && self.multi.len() > 1 {
+                self.multi.clear();
+                self.note_selection();
+            }
+        }
+        // ⌘A selects every line showing (when no field has the cursor).
+        if form.is_none()
+            && self.multi_edit.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && !rows.is_empty()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))
+        {
+            let txns = &self.ledger.transactions;
+            self.multi = rows.iter().map(|r| txns[r.txn].id).collect();
+            self.selected = Some(txns[rows[0].txn].id);
+            self.selected_acct = Some(rows[0].account);
+            self.note_selection();
         }
         if let Some(f) = form {
             self.finish_edit(f, out);
@@ -1035,12 +1180,46 @@ impl App {
                 if let Some(f) = self.form.as_mut() {
                     f.scroll = false;
                 }
+                let x = ui.input(|i| i.pointer.interact_pos()).map(|p| p.x);
+                if x.is_some_and(|x| cat_column.is_some_and(|c| c.contains(x))) {
+                    self.focus_category();
+                }
             }
-        } else if let Some((id, acct)) = clicked {
+        } else if let Some((id, acct, ri)) = clicked {
+            let m = ui.input(|i| i.modifiers);
             if self.leave_edit() {
-                self.selected = Some(id);
-                self.selected_acct = Some(acct);
+                let txns = &self.ledger.transactions;
+                let anchor = self.selected.and_then(|a| rows.iter().position(|r| txns[r.txn].id == a));
+                if m.command {
+                    // ⌘-click adds a line to the group, or takes it out.
+                    if self.multi.is_empty()
+                        && let Some(s) = self.selected
+                    {
+                        self.multi.insert(s);
+                    }
+                    if !self.multi.remove(&id) {
+                        self.multi.insert(id);
+                        self.selected = Some(id);
+                        self.selected_acct = Some(acct);
+                    }
+                    if self.multi.len() <= 1 {
+                        self.selected = self.multi.iter().next().copied();
+                        self.multi.clear();
+                    }
+                } else if let (true, Some(a)) = (m.shift, anchor) {
+                    // Shift-click: every line from the selected one to this one.
+                    let (lo, hi) = (a.min(ri), a.max(ri));
+                    self.multi = rows[lo..=hi].iter().map(|r| txns[r.txn].id).collect();
+                    if self.multi.len() <= 1 {
+                        self.multi.clear();
+                    }
+                } else {
+                    self.multi.clear();
+                    self.selected = Some(id);
+                    self.selected_acct = Some(acct);
+                }
                 self.confirm_delete = false;
+                self.note_selection();
             }
         }
     }
@@ -1049,9 +1228,15 @@ impl App {
         if toolbar_button(ui, Icon::New, "New", true, false).on_hover_text("Add a transaction (⌘N)").clicked() {
             self.new_transaction();
         }
-        let sel = self.selected.filter(|id| self.ledger.transactions.iter().any(|t| t.id == *id));
-        if toolbar_button(ui, Icon::Edit, "Edit", sel.is_some(), false).clicked() {
-            if let Some(id) = sel {
+        let picked = self.selection();
+        let group = picked.len() > 1;
+        let sel = if group { None } else { picked.first().copied() };
+        let edit = toolbar_button(ui, Icon::Edit, "Edit", !picked.is_empty(), false);
+        let edit = if group { edit.on_hover_text(format!("Change the {} selected transactions together", picked.len())) } else { edit };
+        if edit.clicked() {
+            if group {
+                self.open_multi_edit();
+            } else if let Some(id) = sel {
                 self.edit_transaction(id);
             }
         }
@@ -1060,19 +1245,20 @@ impl App {
             self.split_selected();
         }
         let label = if self.confirm_delete { "Confirm" } else { "Delete" };
-        let del = toolbar_button(ui, Icon::Delete, label, sel.is_some(), self.confirm_delete);
-        if del.on_hover_text("Click twice to delete the selected transaction").clicked() {
-            if let Some(id) = sel {
-                if self.confirm_delete {
-                    self.ledger.transactions.retain(|t| t.id != id);
-                    self.selected = None;
-                    self.form = None;
-                    self.confirm_delete = false;
-                    self.dirty = true;
-                    self.status = "Transaction deleted.".into();
-                } else {
-                    self.confirm_delete = true;
-                }
+        let del = toolbar_button(ui, Icon::Delete, label, !picked.is_empty(), self.confirm_delete);
+        let tip = if group { format!("Click twice to delete the {} selected transactions", picked.len()) } else { "Click twice to delete the selected transaction".into() };
+        if del.on_hover_text(tip).clicked() && !picked.is_empty() {
+            if self.confirm_delete {
+                let gone: BTreeSet<u64> = picked.iter().copied().collect();
+                self.ledger.transactions.retain(|t| !gone.contains(&t.id));
+                self.selected = None;
+                self.multi.clear();
+                self.form = None;
+                self.confirm_delete = false;
+                self.dirty = true;
+                self.status = if group { format!("{} transactions deleted.", gone.len()) } else { "Transaction deleted.".into() };
+            } else {
+                self.confirm_delete = true;
             }
         }
     }
@@ -1093,7 +1279,7 @@ impl App {
                     "Nothing to reconcile: mark transactions cleared first by clicking their dots.".into()
                 } else {
                     self.dirty = true;
-                    format!("Reconciled {n} transactions. Cleared balance {}.", money(self.ledger.cleared_balance(a)))
+                    format!("Reconciled {n} transactions. Cleared balance {}.", money(self.cleared_bal(a)))
                 };
             }
         }

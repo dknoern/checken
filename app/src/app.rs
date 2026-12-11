@@ -10,6 +10,7 @@ mod importer;
 mod link_window;
 mod plaid_ui;
 mod library;
+mod multiedit;
 mod print;
 mod register;
 mod settings;
@@ -135,6 +136,20 @@ struct App {
     /// (the service's name, its transaction ids). Clear Filters, its ✕ or
     /// another register lets it go.
     svc_filter: Option<(String, BTreeSet<u64>)>,
+    /// Lines picked with ⌘-click, Shift-click or ⌘A (two or more), for
+    /// editing or deleting together; empty when one line (`selected`) is.
+    multi: BTreeSet<u64>,
+    /// How many times changes were saved: part of what the kept register
+    /// lines and balances were worked out from.
+    ledger_gen: u64,
+    /// ledger_stamp() at the start of this frame.
+    frame_stamp: std::cell::Cell<(u64, u64)>,
+    /// The register's lines as last worked out (see register::visible_rows).
+    rows_cache: std::cell::RefCell<Vec<(register::RowsKey, Vec<register::Row>)>>,
+    /// Every account's (balance, cleared balance) as last worked out.
+    bal_cache: std::cell::RefCell<Option<((u64, u64), std::rc::Rc<std::collections::HashMap<u32, (f64, f64)>>)>>,
+    /// The Transaction Info window, changing the selected lines together.
+    multi_edit: Option<multiedit::MultiEdit>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -294,6 +309,12 @@ impl App {
             back_report: None,
             back_subs: None,
             svc_filter: None,
+            multi: BTreeSet::new(),
+            ledger_gen: 0,
+            frame_stamp: Default::default(),
+            rows_cache: Default::default(),
+            bal_cache: Default::default(),
+            multi_edit: None,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -419,6 +440,7 @@ impl App {
             self.back_report = None;
             self.back_subs = None;
             self.svc_filter = None;
+            self.multi.clear();
         }
     }
 
@@ -432,6 +454,7 @@ impl App {
             self.acct_filter = account;
             self.scope = None;
             self.svc_filter = None;
+            self.multi.clear();
             self.selected = None;
             self.form = None;
             self.cat_filter = None;
@@ -450,6 +473,7 @@ impl App {
             self.acct_filter = None;
             self.scope = Some(scope);
             self.svc_filter = None;
+            self.multi.clear();
             self.selected = None;
             self.form = None;
             self.cat_filter = None;
@@ -650,7 +674,7 @@ impl App {
                     }
                     accts.sort_by_key(|a| (AccountKind::LIST_ORDER.iter().position(|k| *k == a.kind), a.name.to_lowercase()));
                     ui.add_space(4.0);
-                    let total: f64 = accts.iter().map(|a| self.ledger.balance(a.id)).sum();
+                    let total: f64 = accts.iter().map(|a| self.bal(a.id)).sum();
                     let sel = on_register && self.acct_filter.is_none() && self.scope == Some(Scope::Group(group));
                     if account_row(ui, group, Some(total), None, sel, true).clicked() {
                         goscope = Some(Scope::Group(group));
@@ -658,7 +682,7 @@ impl App {
                     for a in accts {
                         let selected = on_register && self.acct_filter == Some(a.id);
                         let dot = self.has_uncleared(a.id).then_some(DOT_BLUE);
-                        if account_row(ui, &a.name, Some(self.ledger.balance(a.id)), dot, selected, false).clicked() {
+                        if account_row(ui, &a.name, Some(self.bal(a.id)), dot, selected, false).clicked() {
                             goto = Some(Some(a.id));
                         }
                     }
@@ -747,7 +771,7 @@ impl App {
                 if accts.is_empty() {
                     continue;
                 }
-                let total: f64 = accts.iter().map(|a| self.ledger.balance(a.id)).sum();
+                let total: f64 = accts.iter().map(|a| self.bal(a.id)).sum();
                 let open = !self.collapsed.contains(group);
                 let sel = on_register && self.acct_filter.is_none() && self.scope == Some(Scope::Group(group));
                 let (resp, fold) = heading_row(ui, group, Some(total), Some(open), sel);
@@ -773,7 +797,7 @@ impl App {
                     for a in of_kind {
                         let selected = on_register && self.acct_filter == Some(a.id);
                         let dot = self.has_uncleared(a.id).then_some(DOT_BLUE);
-                        let resp = account_row(ui, &a.name, Some(self.ledger.balance(a.id)), dot, selected, false);
+                        let resp = account_row(ui, &a.name, Some(self.bal(a.id)), dot, selected, false);
                         if resp.clicked() {
                             goto = Some(Some(a.id));
                         }
@@ -798,7 +822,7 @@ impl App {
                 if self.show_hidden {
                     for a in closed {
                         let selected = on_register && self.acct_filter == Some(a.id);
-                        let resp = account_row(ui, &a.name, Some(self.ledger.balance(a.id)), None, selected, false);
+                        let resp = account_row(ui, &a.name, Some(self.bal(a.id)), None, selected, false);
                         if resp.clicked() {
                             goto = Some(Some(a.id));
                         }
@@ -1076,6 +1100,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the data is this frame, worked out once: the kept register lines and
+        // balances are used while it's the same (a change in the frame bypasses them).
+        self.frame_stamp.set(self.ledger_stamp());
         self.handle_menu(&ctx);
         self.updates_poll();
         // A quiet check for a newer Checken at launch (never in a screenshot
@@ -1213,6 +1240,7 @@ impl eframe::App for App {
         self.updates_dialog(&ctx);
         self.plaid_dialogs(&ctx);
         self.category_dialog(&ctx);
+        self.multi_edit_dialog(&ctx);
         self.import_dialog(&ctx);
         self.import_notice_dialog(&ctx);
         self.dedupe_dialog(&ctx);
@@ -1220,6 +1248,7 @@ impl eframe::App for App {
 
         if self.dirty {
             self.dirty = false;
+            self.ledger_gen += 1;
             // A screenshot run never touches the person's saved data.
             if self.shot.is_none() {
                 if let Err(e) = self.ledger.save() {
@@ -1296,12 +1325,28 @@ pub fn run() -> eframe::Result {
                         app.selected_acct = Some(r.account);
                     }
                 }
+                // multi / multi_edit: selects four lines together (and opens Transaction Info).
+                Ok(which @ ("multi" | "multi_edit")) => {
+                    let rows = app.visible_rows(true);
+                    let ids: Vec<u64> = rows.iter().skip(4).take(4).map(|r| app.ledger.transactions[r.txn].id).collect();
+                    app.selected = ids.first().copied();
+                    app.multi = ids.into_iter().collect();
+                    app.note_selection();
+                    if which == "multi_edit" {
+                        app.open_multi_edit();
+                    }
+                }
                 Ok("edit") => {
                     let rows = app.visible_rows(true);
                     if let Some(r) = rows.get(3) {
                         let id = app.ledger.transactions[r.txn].id;
                         app.selected = Some(id);
                         app.edit_transaction(id);
+                        // CHECKEN_CAT_TYPE=<text> types in its category field
+                        // (empty: opens the whole list).
+                        if let Ok(typed) = std::env::var("CHECKEN_CAT_TYPE") {
+                            app.type_category(&typed);
+                        }
                     }
                 }
                 _ => {}

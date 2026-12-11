@@ -890,10 +890,12 @@ impl Ledger {
         bal
     }
 
+    #[allow(dead_code)] // The app keeps these per frame (App::bal); this is the plain sum.
     pub fn balance(&self, account: u32) -> f64 {
         self.balance_at(account, None)
     }
 
+    #[allow(dead_code)] // The app keeps these per frame (App::bal); this is the plain sum.
     pub fn cleared_balance(&self, account: u32) -> f64 {
         let open = self.account(account).map(|a| a.opening_balance).unwrap_or(0.0);
         open + self

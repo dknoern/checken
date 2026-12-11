@@ -43,6 +43,30 @@ pub struct TxnForm {
     focus: bool,
     /// Scroll the register so the row is in view on the next frame.
     pub scroll: bool,
+    /// The category field: what's typed in it, the list open under it, and
+    /// the line highlighted in that list.
+    cat: CatField,
+}
+
+/// The category field's state, as Quicken's: type to search, or the arrows for the whole list.
+#[derive(Default)]
+pub struct CatField {
+    text: String,
+    list: Option<CatList>,
+    hl: usize,
+    /// Put the cursor in the category field on the next frame (the row was
+    /// double-clicked in the Category column).
+    focus: bool,
+    /// Scroll the whole list to the current category when it opens.
+    scroll: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CatList {
+    /// "Categories containing …", from what's typed.
+    Matches,
+    /// Recently used, then every category and transfer (the arrows).
+    All,
 }
 
 impl TxnForm {
@@ -85,6 +109,8 @@ fn splits_height(lines: usize) -> f32 {
 /// What the person did in the editing row this frame.
 #[derive(Default)]
 pub struct EditOutcome {
+    /// "Create new Category" in the category list: (name, kind).
+    pub new_category: Option<(String, CatKind)>,
     pub save: bool,
     pub cancel: bool,
     pub autofill: bool,
@@ -93,6 +119,7 @@ pub struct EditOutcome {
 
 impl App {
     pub(super) fn new_transaction(&mut self) {
+        self.multi.clear();
         // The account being viewed, else the first under the selected heading, else the first open one.
         let account = self
             .acct_filter
@@ -117,6 +144,7 @@ impl App {
             error: None,
             focus: true,
             scroll: true,
+            cat: CatField::default(),
         });
         self.selected = None;
         self.confirm_delete = false;
@@ -126,6 +154,7 @@ impl App {
     /// Opens a transaction for editing in place, as seen from the account
     /// being shown (or the account it was entered in, when showing all).
     pub(super) fn edit_transaction(&mut self, id: u64) {
+        self.multi.clear();
         let Some(t) = self.ledger.transactions.iter().find(|t| t.id == id) else { return };
         let account = match (self.selected_acct, self.acct_filter) {
             (Some(a), _) if self.selected == Some(id) && (t.account == a || t.transfer == Some(a)) => a,
@@ -158,8 +187,28 @@ impl App {
             error: None,
             focus: true,
             scroll: true,
+            cat: CatField::default(),
         });
         self.confirm_delete = false;
+    }
+
+    /// Starts typing in the editing row's category field instead of the payee.
+    pub(super) fn focus_category(&mut self) {
+        if let Some(f) = self.form.as_mut() {
+            f.focus = false;
+            f.cat.focus = true;
+        }
+    }
+
+    /// For checks: the category field as if `typed` were typed in it (an
+    /// empty one opens the whole list, as its arrows do).
+    pub(super) fn type_category(&mut self, typed: &str) {
+        self.focus_category();
+        if let Some(f) = self.form.as_mut() {
+            f.cat.text = if typed.is_empty() { target_label(&self.ledger, &f.target) } else { typed.to_string() };
+            f.cat.list = Some(if typed.is_empty() { CatList::All } else { CatList::Matches });
+            f.cat.scroll = true;
+        }
     }
 
     /// The toolbar's Split button: opens the Splits panel for the transaction
@@ -180,6 +229,14 @@ impl App {
     pub(super) fn finish_edit(&mut self, mut f: TxnForm, out: EditOutcome) {
         if let Some(e) = out.split_error {
             self.status = e.into();
+        }
+        if let Some((name, kind)) = out.new_category
+            && !self.ledger.categories.iter().any(|c| c.name.eq_ignore_ascii_case(&name))
+        {
+            self.ledger.categories.push(Category { name: name.clone(), kind });
+            self.ledger.normalize_categories();
+            self.status = format!("Added the category {name}.");
+            self.dirty = true;
         }
         if out.autofill {
             self.autofill_from_payee(&mut f);
@@ -326,6 +383,314 @@ impl App {
     }
 }
 
+/// What the category field shows for a target.
+pub(super) fn target_label(ledger: &Ledger, t: &Target) -> String {
+    match t {
+        Target::None => "Uncategorized".to_string(),
+        Target::Cat(c) => c.clone(),
+        Target::Transfer(id) => format!("Transfer: {}", ledger.account_name(*id)),
+    }
+}
+
+/// Everything the category field can pick, by full name: Uncategorized, the
+/// categories A–Z ("Parent:Sub"), then transfers to the other open accounts.
+fn cat_choices(ledger: &Ledger, transfers: Option<u32>) -> Vec<(String, Target)> {
+    let mut v: Vec<(String, Target)> = ledger.categories.iter().map(|c| (c.name.clone(), Target::Cat(c.name.clone()))).collect();
+    v.sort_by_key(|(n, _)| n.to_lowercase());
+    v.insert(0, ("Uncategorized".into(), Target::None));
+    // Transfers to the other open accounts (none when `transfers` is None).
+    for a in ledger.accounts.iter().filter(|a| transfers.is_some_and(|from| a.id != from) && !a.closed) {
+        v.push((format!("Transfer: {}", a.name), Target::Transfer(a.id)));
+    }
+    v
+}
+
+/// Where `needle` sits in `name`, any case (byte range to show in bold), or
+/// None when it isn't there.
+fn match_at(name: &str, needle: &str) -> Option<(usize, usize)> {
+    let lower = name.to_lowercase();
+    let n = needle.to_lowercase();
+    let i = lower.find(&n)?;
+    let j = i + n.len();
+    // Letters whose lower case is a different length: matched, nothing bold.
+    if lower.len() == name.len() && name.is_char_boundary(i) && name.is_char_boundary(j) { Some((i, j)) } else { Some((0, 0)) }
+}
+
+/// A name with the matched part in bold, as Quicken's list shows it.
+fn bold_match(name: &str, (a, b): (usize, usize)) -> egui::text::LayoutJob {
+    let color = Color32::from_gray(25);
+    let plain = egui::TextFormat { font_id: FontId::proportional(14.0), color, ..Default::default() };
+    let bold = egui::TextFormat { font_id: semibold_font(14.0), color, ..Default::default() };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&name[..a], 0.0, plain.clone());
+    job.append(&name[a..b], 0.0, bold);
+    job.append(&name[b..], 0.0, plain);
+    job
+}
+
+/// The five categories used most recently (by date), newest first.
+fn recent_categories(ledger: &Ledger) -> Vec<String> {
+    let mut dated: Vec<(NaiveDate, &str)> =
+        ledger.transactions.iter().filter(|t| t.transfer.is_none() && t.splits.is_empty() && !t.category.is_empty()).map(|t| (t.date, t.category.as_str())).collect();
+    dated.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<String> = Vec::new();
+    for (_, c) in dated {
+        if !out.iter().any(|o| o == c) {
+            out.push(c.to_string());
+            if out.len() == 5 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// What leaving the category field with `text` in it picks: Uncategorized
+/// when it's empty, the category with that exact name, else the highlighted
+/// match; None keeps what was there.
+fn settle_category(choices: &[(String, Target)], text: &str, highlighted: Option<&Target>) -> Option<Target> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some(Target::None);
+    }
+    if let Some((_, target)) = choices.iter().find(|(n, _)| n.eq_ignore_ascii_case(t)) {
+        return Some(target.clone());
+    }
+    highlighted.cloned()
+}
+
+/// Quicken's category field: once the row is being edited, typing searches
+/// ("Categories containing …", the match in bold, ↑/↓ and Return or Tab to
+/// pick, Escape to leave it as it was); the arrows at its right end (or ↓)
+/// open the whole list, recently used first. Returns true when Return asks to
+/// save the transaction.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn category_field(
+    ui: &mut egui::Ui,
+    ledger: &Ledger,
+    cat: &mut CatField,
+    target: &mut Target,
+    transfers: Option<u32>,
+    amount_in: bool,
+    pick: egui::Rect,
+    id_salt: &str,
+    new_category: &mut Option<(String, CatKind)>,
+) -> bool {
+    use egui::text::{CCursor, CCursorRange};
+    use egui::{Key, Modifiers};
+    let arrows = egui::Rect::from_min_max(egui::pos2(pick.right() - 22.0, pick.top()), pick.max);
+    let text_rect = egui::Rect::from_min_max(pick.min + egui::vec2(6.0, 0.0), egui::pos2(arrows.left(), pick.bottom()));
+    let id = ui.make_persistent_id(id_salt);
+    let list_id = id.with("list");
+    let label = target_label(ledger, target);
+    let had_focus = ui.memory(|m| m.has_focus(id));
+    if !had_focus && cat.list.is_none() {
+        cat.text = label.clone();
+    }
+    let choices = cat_choices(ledger, transfers);
+    let needle = cat.text.trim().to_string();
+    let matches: Vec<(usize, (usize, usize))> = if cat.list == Some(CatList::Matches) {
+        choices.iter().enumerate().filter_map(|(i, (n, _))| match_at(n, &needle).map(|s| (i, s))).collect()
+    } else {
+        Vec::new()
+    };
+    cat.hl = cat.hl.min(matches.len().saturating_sub(1));
+    let highlighted = matches.get(cat.hl).map(|(i, _)| &choices[*i].1);
+    let mut chosen: Option<Target> = None;
+    let mut settle = false;
+    let mut revert = false;
+    let mut keyed = false;
+
+    // The list's keys, taken before the field sees them.
+    if had_focus && cat.list.is_some() {
+        let (down, up, enter, esc, tab) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+                i.key_pressed(Key::Tab),
+            )
+        });
+        if cat.list == Some(CatList::Matches) {
+            if down && !matches.is_empty() {
+                cat.hl = (cat.hl + 1).min(matches.len() - 1);
+                keyed = true;
+            }
+            if up {
+                cat.hl = cat.hl.saturating_sub(1);
+                keyed = true;
+            }
+            if enter || tab {
+                settle = true;
+            }
+        } else if enter {
+            cat.list = None;
+        }
+        if esc {
+            revert = true;
+        }
+    } else if had_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+        cat.list = Some(CatList::All);
+        cat.scroll = true;
+    }
+
+    // The box: a white field with the text and, at its right end, the arrows.
+    let p = ui.painter();
+    let ring = if had_focus { Stroke::new(1.5, ACCENT) } else { Stroke::new(1.0, Color32::from_gray(200)) };
+    p.rect(pick, 4.0, Color32::WHITE, ring, egui::StrokeKind::Inside);
+    let enter_before = ui.input(|i| i.key_pressed(Key::Enter));
+    let output = in_slot(ui, text_rect, |ui| {
+        egui::TextEdit::singleline(&mut cat.text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text("Uncategorized")
+            .text_color(Color32::from_gray(25))
+            .desired_width(text_rect.width() - 4.0)
+            .min_size(egui::vec2(text_rect.width() - 4.0, text_rect.height()))
+            .align(Align2::LEFT_CENTER)
+            .show(ui)
+    });
+    let resp = output.response.clone();
+    if std::mem::take(&mut cat.focus) {
+        resp.request_focus();
+    }
+    // Arriving in the field selects what's there, so typing replaces it.
+    if resp.gained_focus() {
+        let mut st = output.state.clone();
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(cat.text.chars().count()))));
+        st.store(ui.ctx(), id);
+    }
+    if resp.changed() {
+        cat.list = Some(if cat.text.trim().is_empty() { CatList::All } else { CatList::Matches });
+        cat.hl = 0;
+    }
+    let save = resp.lost_focus() && enter_before && cat.list.is_none();
+
+    let ar = ui.interact(arrows, id.with("arrows"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose from the list");
+    let c = arrows.center();
+    let ink = Color32::from_gray(if ar.hovered() { 30 } else { 90 });
+    let stroke = Stroke::new(1.6, ink);
+    let p = ui.painter();
+    p.line(vec![egui::pos2(c.x - 4.0, c.y - 3.0), egui::pos2(c.x, c.y - 7.0), egui::pos2(c.x + 4.0, c.y - 3.0)], stroke);
+    p.line(vec![egui::pos2(c.x - 4.0, c.y + 3.0), egui::pos2(c.x, c.y + 7.0), egui::pos2(c.x + 4.0, c.y + 3.0)], stroke);
+    if ar.clicked() {
+        if cat.list == Some(CatList::All) {
+            cat.list = None;
+        } else {
+            cat.list = Some(CatList::All);
+            cat.scroll = true;
+        }
+        resp.request_focus();
+    }
+
+    // Clicking away (not on the list or the arrows) settles what's typed.
+    let last_list: Option<egui::Rect> = ui.data(|d| d.get_temp(list_id));
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let on_list = pointer.is_some_and(|p| arrows.contains(p) || pick.contains(p) || last_list.is_some_and(|r| r.contains(p)));
+    if cat.list.is_some() && !on_list && (resp.lost_focus() || (!resp.has_focus() && ui.input(|i| i.pointer.any_pressed()))) {
+        settle = true;
+    }
+
+    // The list under the field.
+    if let Some(kind) = cat.list.filter(|_| !settle && !revert) {
+        let width = (pick.width() + 160.0).max(340.0);
+        let area = egui::Area::new(list_id).order(egui::Order::Tooltip).fixed_pos(pick.left_bottom() + egui::vec2(0.0, 3.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(width);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.with_layout(Layout::top_down_justified(Align::Min), |ui| match kind {
+                    CatList::Matches => {
+                        ui.label(RichText::new(format!("Categories containing \u{201c}{needle}\u{201d}")).color(MUTED));
+                        if matches.is_empty() {
+                            ui.label(italic("None match").color(MUTED));
+                        }
+                        for (j, (i, span)) in matches.iter().enumerate() {
+                            let r = ui.selectable_label(j == cat.hl, bold_match(&choices[*i].0, *span));
+                            if keyed && j == cat.hl {
+                                r.scroll_to_me(None);
+                            }
+                            if r.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                                cat.hl = j;
+                            }
+                            if r.clicked() {
+                                chosen = Some(choices[*i].1.clone());
+                            }
+                        }
+                        let exists = choices.iter().any(|(n, _)| n.eq_ignore_ascii_case(&needle));
+                        if !needle.is_empty() && !exists && !needle.to_lowercase().starts_with("transfer") {
+                            ui.separator();
+                            if ui.selectable_label(false, format!("Create new Category \u{201c}{needle}\u{201d}")).clicked() {
+                                let kind = if amount_in { CatKind::Income } else { CatKind::Expense };
+                                *new_category = Some((needle.clone(), kind));
+                                chosen = Some(Target::Cat(needle.clone()));
+                            }
+                        }
+                    }
+                    CatList::All => {
+                        let recent = recent_categories(ledger);
+                        // The current category is in view at the top when it was used lately.
+                        let scroll = std::mem::take(&mut cat.scroll) && !recent.iter().any(|c| *target == Target::Cat(c.clone()));
+                        let mut row = |ui: &mut egui::Ui, this: Target, text: RichText| {
+                            let on = *target == this;
+                            let r = ui.selectable_label(on, text);
+                            if on && scroll {
+                                r.scroll_to_me(Some(Align::Center));
+                            }
+                            if r.clicked() {
+                                chosen = Some(this);
+                            }
+                        };
+                        if !recent.is_empty() {
+                            ui.label(RichText::new("Recently Used Categories:").color(MUTED));
+                            for c in recent {
+                                row(ui, Target::Cat(c.clone()), RichText::new(c));
+                            }
+                            ui.separator();
+                        }
+                        ui.label(RichText::new("All Categories:").color(MUTED));
+                        row(ui, Target::None, italic("Uncategorized"));
+                        for (kind, title) in [(CatKind::Expense, "Expense Categories:"), (CatKind::Income, "Income Categories:")] {
+                            ui.separator();
+                            ui.label(RichText::new(title).color(MUTED));
+                            for c in ledger.categories.iter().filter(|c| c.kind == kind) {
+                                row(ui, Target::Cat(c.name.clone()), RichText::new(tree_label(&c.name)));
+                            }
+                        }
+                        let accounts: Vec<&(String, Target)> = choices.iter().filter(|(_, t)| matches!(t, Target::Transfer(_))).collect();
+                        if !accounts.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Transfers:").color(MUTED));
+                            for (name, to) in accounts {
+                                row(ui, to.clone(), RichText::new(name));
+                            }
+                        }
+                    }
+                }));
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(list_id, area.response.rect));
+    } else {
+        ui.data_mut(|d| d.remove::<egui::Rect>(list_id));
+    }
+
+    if settle && chosen.is_none() {
+        let typed = cat.list == Some(CatList::Matches);
+        chosen = settle_category(&choices, &cat.text, if typed { highlighted } else { None });
+        if chosen.is_none() {
+            revert = true;
+        }
+    }
+    if let Some(t) = chosen {
+        *target = t;
+        cat.list = None;
+        cat.text = target_label(ledger, target);
+    } else if revert {
+        cat.list = None;
+        cat.text = label;
+    }
+    save
+}
+
 /// The part of a cell where the row's fields sit.
 fn band_slot(cell: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(egui::pos2(cell.center().x, cell.top() + BAND_HEIGHT / 2.0), egui::vec2(cell.width() - 2.0, 28.0))
@@ -463,6 +828,7 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
     let mut save = false;
     let mut toggle = false;
     let mut split_enter = false;
+    let mut new_category: Option<(String, CatKind)> = None;
     let split = !f.splits.is_empty();
 
     // Each cell paints its own piece of the blue band and pale strip (over
@@ -530,29 +896,10 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
                 toggle = true;
             }
         } else {
-            let label = match &f.target {
-                Target::None => "Uncategorized".to_string(),
-                Target::Cat(c) => c.clone(),
-                Target::Transfer(id) => format!("Transfer: {}", ledger.account_name(*id)),
-            };
-            let current = f.account;
-            in_slot(ui, pick, |ui| {
-                egui::ComboBox::from_id_salt("cat_pick").selected_text(label).width(pick.width() - 4.0).height(440.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut f.target, Target::None, italic("Uncategorized"));
-                    for (kind, title) in [(CatKind::Expense, "Expense Categories:"), (CatKind::Income, "Income Categories:")] {
-                        ui.separator();
-                        ui.label(RichText::new(title).color(MUTED));
-                        for c in ledger.categories.iter().filter(|c| c.kind == kind) {
-                            ui.selectable_value(&mut f.target, Target::Cat(c.name.clone()), tree_label(&c.name));
-                        }
-                    }
-                    ui.separator();
-                    ui.label(RichText::new("Transfers:").color(MUTED));
-                    for a in ledger.accounts.iter().filter(|a| a.id != current && !a.closed) {
-                        ui.selectable_value(&mut f.target, Target::Transfer(a.id), format!("Transfer: {}", a.name));
-                    }
-                });
-            });
+            let amount_in = parse_money(&f.amount).is_some_and(|a| a > 0.0);
+            if category_field(ui, ledger, &mut f.cat, &mut f.target, Some(f.account), amount_in, pick, "entry_cat_field", &mut new_category) {
+                save = true;
+            }
         }
         let fr = ui.allocate_rect(fork, Sense::click());
         if fr.hovered() || f.show_splits {
@@ -623,5 +970,30 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
     }
     out.autofill |= autofill;
     out.cancel |= cancel;
+    if new_category.is_some() {
+        out.new_category = new_category;
+    }
     out.save |= save || split_enter;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_search_matches_and_settles() {
+        assert_eq!(match_at("Business Expenses:Insurance (Business)", "insur"), Some((18, 23)));
+        assert_eq!(match_at("Groceries", "insur"), None);
+        let choices = vec![
+            ("Uncategorized".to_string(), Target::None),
+            ("Dining Out".to_string(), Target::Cat("Dining Out".into())),
+            ("Financial:Life Insurance".to_string(), Target::Cat("Financial:Life Insurance".into())),
+        ];
+        // An exact name wins, any case; otherwise the highlighted match; nothing keeps what was there.
+        assert!(settle_category(&choices, "dining out", None) == Some(Target::Cat("Dining Out".into())));
+        let hl = Target::Cat("Financial:Life Insurance".into());
+        assert!(settle_category(&choices, "life", Some(&hl)) == Some(hl.clone()));
+        assert!(settle_category(&choices, "zzz", None).is_none());
+        assert!(settle_category(&choices, "  ", None) == Some(Target::None));
+    }
 }

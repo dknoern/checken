@@ -329,6 +329,52 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   it only mentions a newer version in the status line.
 - Help › Checken Website opens checken.org.
 
+## Category field in the editing row (type-ahead, as Quicken's)
+
+- The editing row's Category is a text field with up/down arrows at its right end (no plain
+  pull-down). Arriving in it (a click, Tab from the payee, or double-clicking a row in its Category
+  column, which starts there instead of in the payee) selects what's in it, so typing replaces it.
+- Typing searches: a list under the field reads "Categories containing “<typed>”" and shows every
+  category (full "Parent:Sub" name, A–Z), Uncategorized and "Transfer: <account>" whose name holds
+  the text, any case, the matched part in bold. The first is highlighted; ↑/↓ move it (the pointer
+  too); Return or Tab picks it; a click picks any. Under them, when no name is exactly what's
+  typed: Create new Category “<typed>” (adds it, as income when the amount is money in, otherwise
+  expense; "Parent:Sub" also adds the parent, and picks it).
+- Escape closes the list and puts back the category that was there (Escape again cancels the edit,
+  as before). Clicking elsewhere settles what's typed: an exact name (any case) picks it, otherwise
+  the highlighted match, otherwise it goes back; an empty field means Uncategorized.
+- The arrows (or ↓ in the field) open the whole list: Recently Used Categories (the five used
+  latest, by date), then All Categories (Uncategorized, Expense and Income categories as a tree,
+  Transfers). The current category is highlighted; the list scrolls to it when it isn't among the
+  recent ones. Clicking the arrows again closes it.
+- With the list closed, Return in the field saves the transaction, as in the other fields.
+- Check hook: POCKET_LEDGER_EDIT=edit with CHECKEN_CAT_TYPE=<text> (types it in the category field;
+  empty opens the whole list).
+
+## Selecting and changing several transactions (Transaction Info)
+
+- ⌘-click a line adds it to the selection (or takes it out); Shift-click selects every line from
+  the selected one to the clicked one, in the order showing; ⌘A (with no field being typed in)
+  selects every line showing. A plain click selects just that line again; Escape lets the group
+  go. Selected lines are dark blue with white text (a transfer is highlighted on both its lines).
+- With two or more selected, the status line reads "<n> transactions selected (<total>). Edit
+  changes them all; Delete removes them." Split is off.
+- Edit opens Transaction Info: "Changes the ticked fields on all <n> selected transactions." and
+  "Split transaction detail lines will not be affected by these changes." Fields, each with a tick
+  box (typing or choosing ticks it): Payee (with "Payees containing …" suggestions from the payees
+  used before), Category (the same type-ahead field as the register's, without transfers),
+  Transfer to (an account), Memo/Notes. A value every selected line shares starts in its field.
+  Category and Transfer to exclude each other (ticking one unticks the other).
+- OK changes only the ticked fields, on every selected transaction: payee and memo always; the
+  category (and no transfer) or the transfer (and no category) only on transactions that aren't
+  split; a transfer to the account a transaction is already in leaves that one as it was. The
+  status says how many changed and how many split ones kept their categories. Nothing ticked:
+  "Tick the fields to change."; Transfer to ticked with no account: "Choose the account to
+  transfer to." Cancel changes nothing.
+- Delete with a group selected: "Confirm" then deletes them all ("<n> transactions deleted.").
+- Check hooks: POCKET_LEDGER_EDIT=multi (selects lines 5–8) or multi_edit (and opens Transaction
+  Info).
+
 ## Category filter (register filter bar)
 
 - The filter bar reads Date · Accounts · Category · Status · Clear Filters, on all three tabs
@@ -482,6 +528,17 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - Check hooks: CHECKEN_SETTINGS=1 opens the window at start; the move is tested by
   `cargo test -- --ignored moves_the_data_folder` (with CHECKEN_DATA_DIR and
   CHECKEN_KEYCHAIN_SERVICE set to scratch values).
+
+## Register speed (many transactions)
+
+- The register's lines (with running balances, filters and sort) and every account's balance and
+  cleared balance are worked out once and kept. They're worked out again only when the data
+  changes (a saved change, or a different count, id, amount, date, account, transfer or status of
+  any transaction or account, checked once per frame) or when the accounts shown, tab, category,
+  dates, status, search, sort, subscription filter or day change. While a change waits to be
+  saved, they're worked out fresh. With 30,000 transactions a frame spends about 0.1 ms on the
+  lines (was about 9 ms) and 0.5 ms on the check; the sidebar's balances no longer add every
+  transaction once per account.
 
 ## Sorting the register (click a column heading)
 

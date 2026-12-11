@@ -1043,7 +1043,7 @@ impl App {
                 }
             }
             Some((BalSort::Balance, desc)) => {
-                let bal = |a: &Account| self.ledger.balance(a.id);
+                let bal = |a: &Account| self.bal(a.id);
                 accts.sort_by(|a, b| if desc { bal(b).total_cmp(&bal(a)) } else { bal(a).total_cmp(&bal(b)) });
             }
             None => {}
@@ -1090,7 +1090,7 @@ impl App {
         let mut act: Option<AcctAct> = None;
         let ids: Vec<(u32, String, &'static str, f64, Option<String>)> = accts
             .iter()
-            .map(|a| (a.id, a.name.clone(), a.kind.label(), self.ledger.balance(a.id), self.ledger.plaid.links.get(&a.id).map(|l| l.item_id.clone())))
+            .map(|a| (a.id, a.name.clone(), a.kind.label(), self.bal(a.id), self.ledger.plaid.links.get(&a.id).map(|l| l.item_id.clone())))
             .collect();
         egui::ScrollArea::vertical().id_salt("bal_scroll").auto_shrink([false, false]).show(&mut lu, |ui| {
             for (id, name, kind, bal, linked) in ids {
