@@ -115,6 +115,40 @@ pub fn right_or_after<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut eg
     }
 }
 
+/// A search box. Once something is typed, a small grey [x] sits at its far
+/// left: a click empties the search (and only the search; other filters stay)
+/// and leaves the cursor in the box. Returns the text box's response.
+pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32, font: Option<FontId>) -> egui::Response {
+    let typed = !text.is_empty();
+    let mut edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
+    if let Some(f) = font {
+        edit = edit.font(f);
+    }
+    if typed {
+        // Room for the [x] before the text.
+        edit = edit.margin(Margin { left: 22, right: 4, top: 2, bottom: 2 });
+    }
+    let resp = ui.add(edit);
+    if typed {
+        let c = egui::pos2(resp.rect.left() + 11.0, resp.rect.center().y);
+        let hit = egui::Rect::from_center_size(c, egui::vec2(18.0, 18.0));
+        let x = ui.interact(hit, resp.id.with("clear_search"), Sense::click());
+        let x = x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear the search");
+        let fill = if x.hovered() { Color32::from_gray(120) } else { Color32::from_gray(165) };
+        let p = ui.painter();
+        p.circle_filled(c, 7.0, fill);
+        let d = 2.6;
+        let s = Stroke::new(1.5, Color32::WHITE);
+        p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], s);
+        p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], s);
+        if x.clicked() {
+            text.clear();
+            resp.request_focus();
+        }
+    }
+    resp
+}
+
 /// A tab in a band: solid blue when selected, plain text otherwise.
 pub fn tab_pill(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let text = RichText::new(label).size(14.0).color(if selected { Color32::WHITE } else { Color32::from_gray(25) });

@@ -1036,7 +1036,7 @@ impl App {
                     }
                     c.chosen[tab] = chosen;
                     ui.add_space(6.0);
-                    ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("🔍 Search").desired_width(f32::INFINITY));
+                    search_box(ui, &mut c.search, "🔍 Search", f32::INFINITY, None);
                     ui.add_space(6.0);
                     let needle = c.search.to_lowercase();
                     let shown: Vec<&PickRow> = rows.iter().filter(|r| needle.is_empty() || r.label.to_lowercase().contains(&needle)).collect();

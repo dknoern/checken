@@ -351,6 +351,16 @@ the newest build the website lists in https://checken.org/downloads.json (writte
 - Check hook: POCKET_LEDGER_EDIT=edit with CHECKEN_CAT_TYPE=<text> (types it in the category field;
   empty opens the whole list).
 
+## Clearing a search
+
+- Every search box (the register's "Search All Visible Columns" / "Search Services", Home's Recent
+  Transactions, Reports' "Search All Reports", a report's Customize lists) shows a small grey
+  circled [x] at its far left, inside the box, once something is typed (the text moves right to
+  make room). It darkens under the pointer, with a hand and the tip "Clear the search". A click
+  empties the search only: the Category choice, dates, accounts and status stay as they were, so
+  the register goes back to every transaction in the chosen category. The cursor stays in the box.
+  Check hook: CHECKEN_SEARCH=<text> types it in the register's search box.
+
 ## Selecting and changing several transactions (Transaction Info)
 
 - ⌘-click a line adds it to the selection (or takes it out); Shift-click selects every line from

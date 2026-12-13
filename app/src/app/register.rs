@@ -572,7 +572,7 @@ impl App {
                 }
                 right_or_after(ui, 320.0, |ui| {
                     let hint = if self.reg_tab == RegTab::Subscriptions { "🔍 Search Services" } else { "🔍 Search All Visible Columns" };
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(320.0));
+                    search_box(ui, &mut self.search, hint, 320.0, None);
                 });
             });
             ui.add_space(4.0);

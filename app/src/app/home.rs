@@ -927,11 +927,8 @@ impl App {
             self.home.period = RecentPeriod::Custom(a, b);
         }
         head.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !self.home.search.is_empty() && ui.small_button("×").on_hover_text("Clear the search").clicked() {
-                self.home.search.clear();
-            }
             let w = ui.available_width().min(240.0).max(90.0);
-            ui.add(egui::TextEdit::singleline(&mut self.home.search).hint_text("🔍 Search").desired_width(w).font(FontId::proportional(13.0)));
+            search_box(ui, &mut self.home.search, "🔍 Search", w, Some(FontId::proportional(13.0)));
         });
 
         // Columns: date pill, payee, category, account, amount.

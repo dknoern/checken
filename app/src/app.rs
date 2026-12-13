@@ -436,6 +436,10 @@ impl App {
                 _ => {}
             }
         }
+        // CHECKEN_SEARCH=<text> types it in the register's search box (for checks).
+        if let Ok(s) = std::env::var("CHECKEN_SEARCH") {
+            app.search = s;
+        }
         // CHECKEN_DEDUPE=1 opens the Remove Duplicate Imports check at start.
         if std::env::var("CHECKEN_DEDUPE").as_deref() == Ok("1") {
             app.find_import_duplicates();

@@ -300,7 +300,7 @@ impl App {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.report_search).hint_text("🔍 Search All Reports").min_size(egui::vec2(260.0, 0.0)));
+                    search_box(ui, &mut self.report_search, "🔍 Search All Reports", 260.0, None);
                 });
             });
         });

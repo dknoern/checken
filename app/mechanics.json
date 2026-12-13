@@ -519,6 +519,12 @@
       "source": "src/app/multiedit.rs apply_multi_edit"
     },
     {
+      "name": "Search box clear [x]",
+      "group": "register",
+      "value": "Grey circled x (14 px) at the far left inside every search box once text is typed; a click empties only the search (category, dates, accounts, status stay) and keeps the cursor in the box",
+      "source": "src/app/widgets.rs search_box"
+    },
+    {
       "name": "Category field search",
       "group": "register",
       "value": "Case-insensitive 'contains' on the full category name (and Uncategorized, Transfer: <account>), A-Z, match in bold; first match highlighted",
