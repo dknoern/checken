@@ -907,6 +907,10 @@ impl App {
         let all = self.acct_filter.is_none();
         let mut clicked: Option<(u64, u32, usize)> = None;
         let mut double: Option<(u64, u32)> = None;
+        // A right-click on a line, and what its menu chose (Edit or Delete).
+        let mut right: Option<(u64, u32)> = None;
+        let mut menu_act: Option<RowMenu> = None;
+        let mut hook_menu: Option<(egui::Pos2, usize)> = None;
         // Where the Category column is, so a double-click there starts in the category field.
         let mut cat_column: Option<egui::Rangef> = None;
         let mut toggle: Option<usize> = None;
@@ -1144,7 +1148,17 @@ impl App {
                         double = Some((t.id, r.account));
                     } else if resp.clicked() {
                         clicked = Some((t.id, r.account, ri));
+                    } else if resp.secondary_clicked() {
+                        right = Some((t.id, r.account));
                     }
+                    // Right-click: Edit or Delete the selected lines (this one, if it
+                    // isn't among them), as Quicken's register menu offers.
+                    let n = if multi.len() > 1 && multi.contains(&t.id) { multi.len() } else { 1 };
+                    // CHECKEN_ROW_MENU=1 opens the menu on the group's first line (for checks).
+                    if n > 1 && multi.first() == Some(&t.id) && row_menu_hook() {
+                        hook_menu = Some((resp.rect.left_top() + egui::vec2(300.0, 14.0), n));
+                    }
+                    resp.context_menu(|ui| row_menu_items(ui, n, &mut menu_act));
                 });
             });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1170,6 +1184,14 @@ impl App {
         }
         if let Some(f) = form {
             self.finish_edit(f, out);
+        }
+        if let Some((at, n)) = hook_menu.filter(|(at, _)| at.is_finite()) {
+            egui::Area::new(egui::Id::unique("row_menu_hook")).order(egui::Order::Tooltip).fixed_pos(at).show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| row_menu_items(ui, n, &mut menu_act));
+            });
+        }
+        if let Some(act) = menu_act {
+            self.row_menu(act);
         }
         if rows.is_empty() && self.form.is_none() {
             ui.add_space(24.0);
@@ -1197,6 +1219,15 @@ impl App {
                 if x.is_some_and(|x| cat_column.is_some_and(|c| c.contains(x))) {
                     self.focus_category();
                 }
+            }
+        } else if let Some((id, acct)) = right {
+            // A right-click on a line outside the group selects just that line.
+            if !(self.multi.len() > 1 && self.multi.contains(&id)) && self.selected != Some(id) && self.leave_edit() {
+                self.multi.clear();
+                self.selected = Some(id);
+                self.selected_acct = Some(acct);
+                self.confirm_delete = false;
+                self.note_selection();
             }
         } else if let Some((id, acct, ri)) = clicked {
             let m = ui.input(|i| i.modifiers);
@@ -1234,6 +1265,26 @@ impl App {
                 self.confirm_delete = false;
                 self.note_selection();
             }
+        }
+    }
+
+    /// The right-click menu's choice, for the selected lines.
+    fn row_menu(&mut self, act: RowMenu) {
+        let picked = self.selection();
+        match act {
+            RowMenu::Edit if picked.len() > 1 => self.open_multi_edit(),
+            RowMenu::Edit => {
+                if let Some(&id) = picked.first()
+                    && self.leave_edit()
+                {
+                    self.edit_transaction(id);
+                    if let Some(f) = self.form.as_mut() {
+                        f.scroll = false;
+                    }
+                }
+            }
+            RowMenu::Remove if !picked.is_empty() => self.pending_delete_txns = Some(picked),
+            RowMenu::Remove => {}
         }
     }
 
@@ -1317,4 +1368,43 @@ impl App {
             self.status = "Copied the shown transactions. Paste them into a spreadsheet.".into();
         }
     }
+}
+
+/// What a line's right-click menu offers.
+#[derive(Clone, Copy)]
+enum RowMenu {
+    Edit,
+    Remove,
+}
+
+/// A line's right-click menu, for `n` selected lines.
+fn row_menu_items(ui: &mut egui::Ui, n: usize, act: &mut Option<RowMenu>) {
+    ui.set_min_width(190.0);
+    // Plain menu lines (no button boxes), the width of the menu.
+    let w = &mut ui.style_mut().visuals.widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = Stroke::NONE;
+    ui.style_mut().spacing.button_padding = egui::vec2(8.0, 4.0);
+    ui.style_mut().spacing.item_spacing.y = 2.0;
+    let (edit, del) = if n > 1 {
+        (format!("Edit {n} Transactions…"), format!("Delete {n} Transactions…"))
+    } else {
+        ("Edit Transaction".to_string(), "Delete Transaction…".to_string())
+    };
+    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+        if ui.button(edit).clicked() {
+            *act = Some(RowMenu::Edit);
+            ui.close();
+        }
+        if ui.button(RichText::new(del).color(RED)).clicked() {
+            *act = Some(RowMenu::Remove);
+            ui.close();
+        }
+    });
+}
+
+/// CHECKEN_ROW_MENU=1: show the right-click menu open (for screenshots).
+fn row_menu_hook() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CHECKEN_ROW_MENU").as_deref() == Ok("1"))
 }

@@ -289,4 +289,66 @@ impl App {
         self.dirty = true;
         Ok(())
     }
+
+    /// "Delete n transactions?", from a line's right-click menu.
+    pub(super) fn delete_txns_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ids) = self.pending_delete_txns.take() else { return };
+        let ids: Vec<u64> = ids.into_iter().filter(|id| self.ledger.transactions.iter().any(|t| t.id == *id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let n = ids.len();
+        let total: f64 = self.ledger.transactions.iter().filter(|t| ids.contains(&t.id)).map(|t| t.amount).sum();
+        let (mut close, mut confirm) = (false, false);
+        let width = 460.0;
+        egui::Modal::new(egui::Id::unique("delete_txns_dialog")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_width(width - 52.0);
+                let title = if n == 1 { "Delete this transaction?".to_string() } else { format!("Delete {n} transactions?") };
+                ui.label(RichText::new(title).size(22.0).color(NAVY));
+                ui.add_space(10.0);
+                let what = if n == 1 {
+                    format!("The selected transaction ({}) will be removed from its account.", money(total))
+                } else {
+                    format!("The {n} selected transactions ({} in all) will be removed from their accounts.", money(total))
+                };
+                ui.label(what);
+                ui.add_space(4.0);
+                ui.label(RichText::new("Account balances change to match.").color(MUTED));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let b = egui::Button::new(RichText::new("Delete").size(15.0).color(Color32::WHITE))
+                        .fill(RED)
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(110.0, 30.0))
+                        .corner_radius(6.0);
+                    if ui.add(b).clicked() {
+                        confirm = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).min_size(egui::vec2(90.0, 30.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if confirm && !close {
+            let gone: BTreeSet<u64> = ids.into_iter().collect();
+            self.ledger.transactions.retain(|t| !gone.contains(&t.id));
+            self.selected = None;
+            self.multi.clear();
+            self.form = None;
+            self.confirm_delete = false;
+            self.dirty = true;
+            self.status = if n == 1 { "Transaction deleted.".into() } else { format!("{n} transactions deleted.") };
+            return;
+        }
+        if !close {
+            self.pending_delete_txns = Some(ids);
+        }
+    }
 }

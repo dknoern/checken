@@ -360,6 +360,14 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   lines join into one solid blue block, with no white gap between them.
 - With two or more selected, the status line reads "<n> transactions selected (<total>). Edit
   changes them all; Delete removes them." Split is off.
+- Right-click on a line: a menu with "Edit <n> Transactions…" and "Delete <n> Transactions…" (red)
+  for the selected group, or "Edit Transaction" / "Delete Transaction…" for one line. A right-click
+  on a line outside the group selects just that line first. Edit opens Transaction Info (a group)
+  or the line's edit row (one line). Delete asks first in a window: "Delete <n> transactions?",
+  "The <n> selected transactions (<total> in all) will be removed from their accounts.", "Account
+  balances change to match.", Cancel / Delete (red); Escape cancels. The toolbar's Edit and
+  two-click Delete still work as before. Check hooks: CHECKEN_ROW_MENU=1 with
+  POCKET_LEDGER_EDIT=multi shows the menu open; POCKET_LEDGER_EDIT=multi_remove shows the window.
 - Edit opens Transaction Info: "Changes the ticked fields on all <n> selected transactions." and
   "Split transaction detail lines will not be affected by these changes." Fields, each with a tick
   box (typing or choosing ticks it): Payee (with "Payees containing …" suggestions from the payees

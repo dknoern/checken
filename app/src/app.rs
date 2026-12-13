@@ -153,6 +153,8 @@ struct App {
     bal_cache: std::cell::RefCell<Option<((u64, u64), std::rc::Rc<std::collections::HashMap<u32, (f64, f64)>>)>>,
     /// The Transaction Info window, changing the selected lines together.
     multi_edit: Option<multiedit::MultiEdit>,
+    /// The "Delete transactions?" window from a line's right-click menu (their ids).
+    pending_delete_txns: Option<Vec<u64>>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -319,6 +321,7 @@ impl App {
             rows_cache: Default::default(),
             bal_cache: Default::default(),
             multi_edit: None,
+            pending_delete_txns: None,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -1253,6 +1256,7 @@ impl eframe::App for App {
         self.plaid_dialogs(&ctx);
         self.category_dialog(&ctx);
         self.multi_edit_dialog(&ctx);
+        self.delete_txns_dialog(&ctx);
         self.import_dialog(&ctx);
         self.import_notice_dialog(&ctx);
         self.dedupe_dialog(&ctx);
@@ -1337,8 +1341,9 @@ pub fn run() -> eframe::Result {
                         app.selected_acct = Some(r.account);
                     }
                 }
-                // multi / multi_edit: selects four lines together (and opens Transaction Info).
-                Ok(which @ ("multi" | "multi_edit")) => {
+                // multi / multi_edit / multi_remove: selects four lines together (and opens
+                // Transaction Info, or the right-click menu's "Delete 4 transactions?").
+                Ok(which @ ("multi" | "multi_edit" | "multi_remove")) => {
                     let rows = app.visible_rows(true);
                     let ids: Vec<u64> = rows.iter().skip(4).take(4).map(|r| app.ledger.transactions[r.txn].id).collect();
                     app.selected = ids.first().copied();
@@ -1346,6 +1351,9 @@ pub fn run() -> eframe::Result {
                     app.note_selection();
                     if which == "multi_edit" {
                         app.open_multi_edit();
+                    }
+                    if which == "multi_remove" {
+                        app.pending_delete_txns = Some(app.selection());
                     }
                 }
                 Ok("edit") => {

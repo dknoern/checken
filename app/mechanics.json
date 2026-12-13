@@ -507,6 +507,12 @@
       "source": "src/app/register.rs register_table"
     },
     {
+      "name": "Register right-click menu",
+      "group": "register",
+      "value": "Edit <n> Transactions… / Delete <n> Transactions… for the selection (a line outside it is selected first); Delete asks in a confirm window",
+      "source": "src/app/register.rs row_menu_items, src/app/multiedit.rs delete_txns_dialog"
+    },
+    {
       "name": "Transaction Info (edit several)",
       "group": "register",
       "value": "Ticked fields only: Payee, Category, Transfer to, Memo/Notes; split lines keep categories; category and transfer exclusive",
