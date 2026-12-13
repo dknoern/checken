@@ -135,23 +135,46 @@ impl SortCol {
         self == SortCol::Date
     }
 
-    /// The starting sort: newest first, or CHECKEN_SORT (e.g. "payee",
-    /// "amount-down") for checks.
-    pub fn from_env() -> (SortCol, bool) {
-        let Ok(v) = std::env::var("CHECKEN_SORT") else { return (SortCol::Date, true) };
-        let v = v.to_lowercase();
-        let (name, dir) = v.split_once('-').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
-        let col = match name {
-            "status" => SortCol::Status,
-            "number" | "check" => SortCol::Number,
-            "payee" => SortCol::Payee,
-            "category" => SortCol::Category,
-            "amount" => SortCol::Amount,
-            "balance" => SortCol::Balance,
-            "account" => SortCol::Account,
-            _ => SortCol::Date,
-        };
-        (col, dir.map_or(col.starts_descending(), |d| d == "down"))
+    /// The heading's name, for the "Sorted by" line.
+    pub fn name(self) -> &'static str {
+        match self {
+            SortCol::Status => "Status",
+            SortCol::Date => "Date",
+            SortCol::Number => "Check #",
+            SortCol::Payee => "Payee",
+            SortCol::Category => "Category",
+            SortCol::Amount => "Amount",
+            SortCol::Balance => "Balance",
+            SortCol::Account => "Account",
+        }
+    }
+
+    /// The starting sort: newest first, or CHECKEN_SORT for checks: one or
+    /// more levels separated by commas, e.g. "payee" or
+    /// "account,payee,amount-down".
+    pub fn from_env() -> Vec<(SortCol, bool)> {
+        let Ok(v) = std::env::var("CHECKEN_SORT") else { return vec![(SortCol::Date, true)] };
+        let mut out: Vec<(SortCol, bool)> = Vec::new();
+        for part in v.to_lowercase().split(',') {
+            let (name, dir) = part.trim().split_once('-').map_or((part.trim(), None), |(a, b)| (a, Some(b)));
+            let col = match name {
+                "status" => SortCol::Status,
+                "number" | "check" => SortCol::Number,
+                "payee" => SortCol::Payee,
+                "category" => SortCol::Category,
+                "amount" => SortCol::Amount,
+                "balance" => SortCol::Balance,
+                "account" => SortCol::Account,
+                _ => SortCol::Date,
+            };
+            if !out.iter().any(|(c, _)| *c == col) {
+                out.push((col, dir.map_or(col.starts_descending(), |d| d == "down")));
+            }
+        }
+        if out.is_empty() {
+            out.push((SortCol::Date, true));
+        }
+        out
     }
 }
 
@@ -235,7 +258,7 @@ pub struct RowsKey {
     date: DateFilter,
     status: StatusFilter,
     search: String,
-    sort: (SortCol, bool),
+    sort: Vec<(SortCol, bool)>,
     svc: Option<(String, usize, Option<u64>)>,
     use_cat: bool,
     day: NaiveDate,
@@ -382,7 +405,7 @@ impl App {
             date: self.date_filter,
             status: self.status_filter,
             search: self.search.clone(),
-            sort: self.reg_sort,
+            sort: self.reg_sort.clone(),
             svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
             use_cat: use_cat_filter,
             day: today(),
@@ -497,16 +520,16 @@ impl App {
                     || self.ledger.account_name(r.account).to_lowercase().contains(&needle)
                     || num(r.amount).contains(&needle))
         });
-        // Newest first; another column sorts on top of that, so lines that
-        // tie (the same payee, say) stay newest first.
+        // Newest first; the sort levels go on top of that, so lines that tie
+        // on every level (the same payee, say) stay newest first.
         rows.reverse();
-        let (col, desc) = self.reg_sort;
+        let levels = self.reg_sort.clone();
         let txns = &self.ledger.transactions;
         let text = |s: &str| s.trim().to_lowercase();
-        let cmp = |a: &Row, b: &Row| -> std::cmp::Ordering {
+        let cmp = |col: SortCol, a: &Row, b: &Row| -> std::cmp::Ordering {
             let (ta, tb) = (&txns[a.txn], &txns[b.txn]);
             match col {
-                SortCol::Date => std::cmp::Ordering::Equal,
+                SortCol::Date => (ta.date, ta.id).cmp(&(tb.date, tb.id)),
                 SortCol::Status => (ta.cleared as u8).cmp(&(tb.cleared as u8)),
                 SortCol::Number => {
                     // Check numbers in number order; blank ones last.
@@ -526,11 +549,20 @@ impl App {
                 SortCol::Account => text(&self.ledger.account_name(a.account)).cmp(&text(&self.ledger.account_name(b.account))),
             }
         };
-        match (col, desc) {
-            (SortCol::Date, true) => {}
-            (SortCol::Date, false) => rows.reverse(),
-            (_, false) => rows.sort_by(cmp),
-            (_, true) => rows.sort_by(|a, b| cmp(b, a)),
+        match levels.as_slice() {
+            // Already newest first.
+            [(SortCol::Date, true)] => {}
+            [(SortCol::Date, false)] => rows.reverse(),
+            _ => rows.sort_by(|a, b| {
+                // The first level that tells two lines apart decides.
+                for &(col, desc) in &levels {
+                    let o = if desc { cmp(col, b, a) } else { cmp(col, a, b) };
+                    if o != std::cmp::Ordering::Equal {
+                        return o;
+                    }
+                }
+                std::cmp::Ordering::Equal
+            }),
         }
         rows
     }
@@ -742,6 +774,31 @@ impl App {
             ui.add_space(-ui.spacing().item_spacing.y);
         } else {
             ui.add_space(4.0);
+        }
+        // With several sort levels: what they are, and a way back to one.
+        if self.reg_sort.len() > 1 {
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(8.0);
+                ui.label(RichText::new("Sorted by").color(MUTED));
+                for (i, (c, desc)) in self.reg_sort.iter().enumerate() {
+                    if i > 0 {
+                        ui.label(RichText::new("›").color(MUTED));
+                    }
+                    let arrow = if *desc { "↓" } else { "↑" };
+                    ui.label(RichText::new(format!("{} {}", c.name(), arrow)).color(ACCENT).strong());
+                }
+                ui.add_space(8.0);
+                let b = ui.add(egui::Button::new(RichText::new("Reset Sort").color(ACCENT)).frame(false));
+                if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Back to newest first").clicked() {
+                    reset = true;
+                }
+                ui.label(RichText::new("·  Shift-click a heading to add or reverse a level").color(MUTED).size(12.5));
+            });
+            if reset {
+                self.reg_sort = vec![(SortCol::Date, true)];
+            }
         }
         self.register_table(ui, &rows);
     }
@@ -1019,16 +1076,22 @@ impl App {
         if all {
             names.push("ACCOUNT");
         }
-        let (sort_col, sort_desc) = self.reg_sort;
-        let mut sort_click: Option<SortCol> = None;
+        let levels = self.reg_sort.clone();
+        let multi_sort = levels.len() > 1;
+        let mut sort_click: Option<(SortCol, bool)> = None;
         table
             .header(26.0, |mut h| {
                 for (i, name) in names.iter().enumerate() {
                     let this = SortCol::ORDER[i];
-                    let sorted = this == sort_col;
+                    let level = levels.iter().position(|(c, _)| *c == this);
+                    let sorted = level.is_some();
+                    let sort_desc = level.is_some_and(|l| levels[l].1);
+                    // The first level is drawn strong; later ones lighter.
+                    let first = level == Some(0);
                     let last = i + 1 == names.len();
                     let (_, resp) = h.col(|ui| {
                         let color = if sorted { ACCENT } else { Color32::from_gray(80) };
+                        let rule = if first { ACCENT } else { ACCENT.gamma_multiply(0.5) };
                         let text = if sorted { col_header(name, color).font(semibold_font(10.5)) } else { col_header(name, color) };
                         let r = ui.max_rect();
                         // Quicken's heading row: a thin rule above and below
@@ -1048,7 +1111,11 @@ impl App {
                         // The sorted column: a blue rule above it and a chevron
                         // at its right edge (down: descending, up: ascending).
                         let numeric = i == 5 || i == 6;
-                        let chevron_w = if sorted && i != 0 { 20.0 } else { 0.0 };
+                        let chevron_w = match (sorted && i != 0, multi_sort) {
+                            (true, true) => 30.0,
+                            (true, false) => 20.0,
+                            _ => 0.0,
+                        };
                         if numeric {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(chevron_w);
@@ -1059,26 +1126,32 @@ impl App {
                         } else {
                             ui.label(text);
                         }
-                        if sorted {
-                            p.hline(span, r.top() + 0.5, Stroke::new(2.0, ACCENT));
+                        if let Some(l) = level {
+                            p.hline(span, r.top() + 0.5, Stroke::new(2.0, rule));
                             if i != 0 {
                                 let c = egui::pos2(r.right() - 8.0, r.center().y);
                                 let (dy, w) = (if sort_desc { 3.0 } else { -3.0 }, 5.5);
                                 let pts = vec![egui::pos2(c.x - w, c.y - dy), egui::pos2(c.x, c.y + dy), egui::pos2(c.x + w, c.y - dy)];
-                                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3, ACCENT)));
+                                ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3, rule)));
+                            }
+                            // With more than one level, each sorted heading shows its level number.
+                            if multi_sort {
+                                let at = if i == 0 { egui::pos2(r.center().x + 8.0, r.center().y - 4.0) } else { egui::pos2(r.right() - 20.0, r.center().y) };
+                                ui.painter().text(at, Align2::CENTER_CENTER, (l + 1).to_string(), semibold_font(10.0), rule);
                             }
                         }
                     });
-                    let dir = if sorted { if sort_desc { "descending" } else { "ascending" } } else { "" };
-                    let tip = match (i, sorted) {
-                        (0, true) => format!("Sorted by status, {dir}. Click to reverse."),
-                        (0, false) => "Sort by status".to_string(),
-                        (_, true) => format!("Sorted by {}, {dir}. Click to reverse.", name.to_lowercase()),
-                        (_, false) => format!("Sort by {}", name.to_lowercase()),
+                    let dir = if sort_desc { "descending" } else { "ascending" };
+                    let col_name = this.name().to_lowercase();
+                    let tip = match level {
+                        Some(l) if multi_sort => format!("Sort level {} by {col_name}, {dir}. Shift-click to reverse it; click to sort by {col_name} only.", l + 1),
+                        Some(_) => format!("Sorted by {col_name}, {dir}. Click to reverse. Shift-click another heading to sort within it."),
+                        None => format!("Sort by {col_name}. Shift-click to add it as the next sort level."),
                     };
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
                     if resp.clicked() {
-                        sort_click = Some(this);
+                        let add = resp.ctx.input(|i| i.modifiers.shift || i.modifiers.command);
+                        sort_click = Some((this, add));
                     }
                 }
             })
@@ -1252,9 +1325,29 @@ impl App {
                 ui.label(RichText::new("No transactions match. Try Clear Filters, or click New below to add one.").color(MUTED));
             });
         }
-        // A heading click sorts by that column; the sorted one reverses.
-        if let Some(c) = sort_click {
-            self.reg_sort = if c == sort_col { (c, !sort_desc) } else { (c, c.starts_descending()) };
+        // A heading click sorts by that column alone (the sorted one reverses).
+        // Shift-click (or ⌘-click) adds the column as the next sort level, or
+        // reverses it if it's already a level.
+        if let Some((c, add)) = sort_click {
+            let at = self.reg_sort.iter().position(|(x, _)| *x == c);
+            if add {
+                match at {
+                    Some(l) => self.reg_sort[l].1 = !self.reg_sort[l].1,
+                    None => {
+                        // Sorting by Date first means nothing below it could
+                        // ever matter, so a newly added level replaces it.
+                        if self.reg_sort == [(SortCol::Date, true)] {
+                            self.reg_sort.clear();
+                        }
+                        self.reg_sort.push((c, c.starts_descending()));
+                    }
+                }
+            } else {
+                self.reg_sort = match (self.reg_sort.as_slice(), at) {
+                    ([(_, desc)], Some(0)) => vec![(c, !desc)],
+                    _ => vec![(c, c.starts_descending())],
+                };
+            }
         }
         if let Some(i) = toggle {
             let t = &mut self.ledger.transactions[i];

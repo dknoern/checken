@@ -66,7 +66,9 @@ struct App {
     date_filter: register::DateFilter,
     status_filter: register::StatusFilter,
     /// The register column the lines are sorted by, and whether descending.
-    reg_sort: (register::SortCol, bool),
+    /// Sort levels, first one first: (column, descending). Shift-click a
+    /// heading to add a level.
+    reg_sort: Vec<(register::SortCol, bool)>,
     /// How the Spending / Income category table is sorted (largest value first).
     cat_sort: (register::CatCol, bool),
     /// The Home dashboard's Recent Transactions search, sort and period.
