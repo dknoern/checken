@@ -25,3 +25,7 @@ reference/
 .DS_Store
 *.swp
 *~
+
+# OneDrive weird files
+._*
+

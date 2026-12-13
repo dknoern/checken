@@ -57,6 +57,8 @@ pub enum RecentPeriod {
     Last30,
     Last90,
     ThisYear,
+    /// All of last calendar year.
+    LastYear,
     Last12Months,
     All,
     /// Dates the person picked (both included).
@@ -64,13 +66,14 @@ pub enum RecentPeriod {
 }
 
 impl RecentPeriod {
-    const ALL: [RecentPeriod; 5] =
-        [RecentPeriod::Last30, RecentPeriod::Last90, RecentPeriod::ThisYear, RecentPeriod::Last12Months, RecentPeriod::All];
+    const ALL: [RecentPeriod; 6] =
+        [RecentPeriod::Last30, RecentPeriod::Last90, RecentPeriod::ThisYear, RecentPeriod::LastYear, RecentPeriod::Last12Months, RecentPeriod::All];
     fn label(self) -> &'static str {
         match self {
             RecentPeriod::Last30 => "Last 30 Days",
             RecentPeriod::Last90 => "Last 90 Days",
             RecentPeriod::ThisYear => "This Year",
+            RecentPeriod::LastYear => "Last Year",
             RecentPeriod::Last12Months => "Last 12 Months",
             RecentPeriod::All => "All Dates",
             RecentPeriod::Custom(..) => "Custom Dates",
@@ -81,6 +84,7 @@ impl RecentPeriod {
             RecentPeriod::Last30 => Some(t - chrono::Days::new(29)),
             RecentPeriod::Last90 => Some(t - chrono::Days::new(89)),
             RecentPeriod::ThisYear => NaiveDate::from_ymd_opt(t.year(), 1, 1),
+            RecentPeriod::LastYear => NaiveDate::from_ymd_opt(t.year() - 1, 1, 1),
             RecentPeriod::Last12Months => Some(t - chrono::Months::new(12)),
             RecentPeriod::All => None,
             RecentPeriod::Custom(a, _) => Some(a),
@@ -90,6 +94,7 @@ impl RecentPeriod {
     fn end(self, t: NaiveDate) -> NaiveDate {
         match self {
             RecentPeriod::Custom(_, b) => b,
+            RecentPeriod::LastYear => NaiveDate::from_ymd_opt(t.year() - 1, 12, 31).unwrap_or(t),
             _ => t,
         }
     }
@@ -152,6 +157,7 @@ impl Default for HomeState {
         let period = match std::env::var("CHECKEN_HOME_PERIOD").as_deref() {
             Ok("30") => RecentPeriod::Last30,
             Ok("year") => RecentPeriod::ThisYear,
+            Ok("last-year") => RecentPeriod::LastYear,
             Ok("12") => RecentPeriod::Last12Months,
             Ok("all") => RecentPeriod::All,
             _ => RecentPeriod::Last90,
@@ -844,7 +850,8 @@ impl App {
         let needle = self.home.search.trim().to_lowercase();
         let mut rows: Vec<(usize, String, String)> = Vec::new();
         for (i, x) in self.ledger.transactions.iter().enumerate() {
-            let until = if matches!(self.home.period, RecentPeriod::Custom(..)) { self.home.period.end(t) } else { t + chrono::Days::new(366) };
+            // Custom dates and Last Year stop at their own end; the rest run to today (and future-dated ones).
+            let until = if matches!(self.home.period, RecentPeriod::Custom(..) | RecentPeriod::LastYear) { self.home.period.end(t) } else { t + chrono::Days::new(366) };
             if from.is_some_and(|f| x.date < f) || x.date > until {
                 continue;
             }
@@ -917,7 +924,8 @@ impl App {
                 // Starts from the dates showing; From/To calendars appear beside it.
                 if ui.selectable_label(custom, CUSTOM_DATES).clicked() && !custom {
                     let from = self.home.period.start(t).unwrap_or(span.0);
-                    self.home.period = RecentPeriod::Custom(from, t.max(span.1));
+                    let to = if matches!(self.home.period, RecentPeriod::LastYear) { self.home.period.end(t) } else { t.max(span.1) };
+                    self.home.period = RecentPeriod::Custom(from, to);
                 }
             },
         );

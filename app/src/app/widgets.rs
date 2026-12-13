@@ -116,21 +116,23 @@ pub fn right_or_after<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut eg
 }
 
 /// A search box. Once something is typed, a small grey [x] sits at its far
-/// left: a click empties the search (and only the search; other filters stay)
-/// and leaves the cursor in the box. Returns the text box's response.
+/// right, as in macOS search fields: a click empties the search (and only the
+/// search; other filters stay) and leaves the cursor in the box. Its room is
+/// always kept, so the box doesn't change size as typing starts. Returns the
+/// text box's response.
 pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32, font: Option<FontId>) -> egui::Response {
     let typed = !text.is_empty();
-    let mut edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
+    let mut edit = egui::TextEdit::singleline(text)
+        .hint_text(hint)
+        .desired_width(width)
+        // Room for the [x] after the text.
+        .margin(Margin { left: 4, right: 22, top: 2, bottom: 2 });
     if let Some(f) = font {
         edit = edit.font(f);
     }
-    if typed {
-        // Room for the [x] before the text.
-        edit = edit.margin(Margin { left: 22, right: 4, top: 2, bottom: 2 });
-    }
     let resp = ui.add(edit);
     if typed {
-        let c = egui::pos2(resp.rect.left() + 11.0, resp.rect.center().y);
+        let c = egui::pos2(resp.rect.right() - 11.0, resp.rect.center().y);
         let hit = egui::Rect::from_center_size(c, egui::vec2(18.0, 18.0));
         let x = ui.interact(hit, resp.id.with("clear_search"), Sense::click());
         let x = x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear the search");

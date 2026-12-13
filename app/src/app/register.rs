@@ -23,13 +23,16 @@ pub enum DateFilter {
     Last30,
     Last90,
     ThisYear,
+    /// All of last calendar year (January 1 to December 31).
+    LastYear,
     /// Dates the person picked (both included).
     Custom(NaiveDate, NaiveDate),
 }
 
 impl DateFilter {
-    pub(super) const ALL: [DateFilter; 7] = [
+    pub(super) const ALL: [DateFilter; 8] = [
         DateFilter::ThisYear,
+        DateFilter::LastYear,
         DateFilter::ThisMonth,
         DateFilter::LastMonth,
         DateFilter::ThisQuarter,
@@ -46,6 +49,7 @@ impl DateFilter {
             DateFilter::Last30 => "Last 30 Days",
             DateFilter::Last90 => "Last 90 Days",
             DateFilter::ThisYear => "This Year",
+            DateFilter::LastYear => "Last Year",
             DateFilter::Custom(..) => "Custom Dates",
         }
     }
@@ -62,6 +66,7 @@ impl DateFilter {
             DateFilter::Last30 => (t - chrono::Days::new(30), t),
             DateFilter::Last90 => (t - chrono::Days::new(90), t),
             DateFilter::ThisYear => (NaiveDate::from_ymd_opt(t.year(), 1, 1).unwrap_or(m), NaiveDate::from_ymd_opt(t.year(), 12, 31).unwrap_or(t)),
+            DateFilter::LastYear => (NaiveDate::from_ymd_opt(t.year() - 1, 1, 1).unwrap_or(m), NaiveDate::from_ymd_opt(t.year() - 1, 12, 31).unwrap_or(t)),
             DateFilter::Custom(a, b) => (a, b),
         }
     }
@@ -77,6 +82,7 @@ impl DateFilter {
             DateFilter::Last30 => d >= t - chrono::Days::new(30),
             DateFilter::Last90 => d >= t - chrono::Days::new(90),
             DateFilter::ThisYear => d.year() == t.year(),
+            DateFilter::LastYear => d.year() == t.year() - 1,
             DateFilter::Custom(a, b) => d >= a && d <= b,
         }
     }
@@ -86,7 +92,7 @@ impl DateFilter {
         DateFilter::parse(&std::env::var("CHECKEN_DATES").ok()?)
     }
 
-    /// all|month|last-month|quarter|30|90|year|custom:<YYYY-MM-DD>:<YYYY-MM-DD>.
+    /// all|month|last-month|quarter|30|90|year|last-year|custom:<YYYY-MM-DD>:<YYYY-MM-DD>.
     pub fn parse(v: &str) -> Option<DateFilter> {
         let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         Some(match v.split(':').collect::<Vec<_>>().as_slice() {
@@ -97,6 +103,7 @@ impl DateFilter {
             ["30"] => DateFilter::Last30,
             ["90"] => DateFilter::Last90,
             ["year"] => DateFilter::ThisYear,
+            ["last-year"] => DateFilter::LastYear,
             ["custom", a, b] => DateFilter::Custom(d(a)?, d(b)?),
             _ => return None,
         })
@@ -172,6 +179,38 @@ impl StatusFilter {
             StatusFilter::Uncleared => c == Cleared::No,
             StatusFilter::Cleared => c == Cleared::Cleared,
             StatusFilter::Reconciled => c == Cleared::Reconciled,
+        }
+    }
+}
+
+/// The status pull-down's dot, the same as the register's status column:
+/// Uncleared a filled blue dot, Cleared a grey ring, Reconciled a filled
+/// green dot. Any Status is a dot in all three colors. `on_blue` draws it for
+/// a highlighted (selected) row.
+fn status_dot(p: &egui::Painter, c: egui::Pos2, f: StatusFilter, on_blue: bool) {
+    let r = 4.5;
+    match f {
+        StatusFilter::Uncleared => {
+            p.circle_filled(c, r, DOT_BLUE);
+        }
+        StatusFilter::Cleared => {
+            p.circle_stroke(c, 4.0, Stroke::new(1.5, if on_blue { Color32::from_gray(90) } else { Color32::from_gray(150) }));
+        }
+        StatusFilter::Reconciled => {
+            p.circle_filled(c, r, GREEN);
+        }
+        StatusFilter::Any => {
+            // Three wedges: blue, grey, green.
+            let cols = [DOT_BLUE, Color32::from_gray(160), GREEN];
+            for (i, col) in cols.iter().enumerate() {
+                let a0 = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 3.0;
+                let mut pts = vec![c];
+                for k in 0..=8 {
+                    let a = a0 + k as f32 / 8.0 * std::f32::consts::TAU / 3.0;
+                    pts.push(c + egui::vec2(a.cos(), a.sin()) * r);
+                }
+                p.add(egui::Shape::convex_polygon(pts, *col, Stroke::NONE));
+            }
         }
     }
 }
@@ -628,11 +667,25 @@ impl App {
                 if let Some(p) = cat_pick {
                     self.cat_filter = p;
                 }
-                egui::ComboBox::from_id_salt("status_filter").width(if custom { 110.0 } else { 130.0 }).selected_text(self.status_filter.label()).show_ui(ui, |ui| {
-                    for f in StatusFilter::ALL {
-                        ui.selectable_value(&mut self.status_filter, f, f.label());
-                    }
-                });
+                // Each status has the dot the register shows for it, left of its name.
+                let pad = "      ";
+                let current = self.status_filter;
+                let combo = egui::ComboBox::from_id_salt("status_filter")
+                    .width(if custom { 124.0 } else { 144.0 })
+                    .selected_text(format!("{pad}{}", current.label()))
+                    .show_ui(ui, |ui| {
+                        for f in StatusFilter::ALL {
+                            let r = ui.selectable_value(&mut self.status_filter, f, format!("{pad}{}", f.label()));
+                            status_dot(ui.painter(), egui::pos2(r.rect.left() + 12.0, r.rect.center().y), f, r.highlighted() || current == f);
+                        }
+                    });
+                let r = combo.response.rect;
+                status_dot(ui.painter(), egui::pos2(r.left() + 13.0, r.center().y), current, false);
+                // CHECKEN_OPEN_STATUS=1 opens this list once (for checks).
+                if std::env::var("CHECKEN_OPEN_STATUS").as_deref() == Ok("1") && !ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("status_opened")).unwrap_or(false)) {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("status_opened"), true));
+                    egui::Popup::open_id(ui.ctx(), combo.response.id.with("popup"));
+                }
                 // As in Quicken, Clear Filters is only there while a filter is on.
                 if self.filters_on() && green_button(ui, "Clear Filters").clicked() {
                     clear = true;
