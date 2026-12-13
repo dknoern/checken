@@ -268,6 +268,7 @@ pub enum Icon {
     Duplicate,
     Print,
     Split,
+    Undo,
 }
 
 /// Draws one of the app's line icons, for screens that place their own.
@@ -321,6 +322,19 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, s: f32, col: Color32)
             let r = egui::Rect::from_min_max(pt(-1.2, -0.9), pt(1.2, 1.0));
             p.rect_stroke(r, 2.0, st, StrokeKind::Middle);
             p.line_segment([pt(-1.2, -0.4), pt(1.2, -0.4)], st);
+        }
+        Icon::Undo => {
+            // A curved arrow turning back to the left.
+            let n = 14;
+            let pts: Vec<egui::Pos2> = (0..=n)
+                .map(|k| {
+                    let a = std::f32::consts::PI * (1.0 + k as f32 / n as f32 * 1.25);
+                    pt(0.15 + a.cos() * 0.95 * -1.0, 0.35 + a.sin() * 0.85)
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, st));
+            p.line_segment([pt(-0.8, 0.35), pt(-1.25, -0.15)], st);
+            p.line_segment([pt(-0.8, 0.35), pt(-0.2, 0.05)], st);
         }
         Icon::Split => {
             // A fork: one stem dividing into two.

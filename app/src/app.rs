@@ -155,6 +155,10 @@ struct App {
     multi_edit: Option<multiedit::MultiEdit>,
     /// The "Delete transactions?" window from a line's right-click menu (their ids).
     pending_delete_txns: Option<Vec<u64>>,
+    /// The most recent deletion, kept so Undelete can put it back as it was
+    /// (each transaction with its place in the list). Kept until the next
+    /// deletion or until Checken quits.
+    last_deleted: Vec<(usize, Transaction)>,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -322,6 +326,7 @@ impl App {
             bal_cache: Default::default(),
             multi_edit: None,
             pending_delete_txns: None,
+            last_deleted: Vec::new(),
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -439,6 +444,21 @@ impl App {
         // CHECKEN_SEARCH=<text> types it in the register's search box (for checks).
         if let Ok(s) = std::env::var("CHECKEN_SEARCH") {
             app.search = s;
+        }
+        // CHECKEN_DELETE_NEWEST=1 deletes the newest transaction at start;
+        // =undo deletes it and puts it back (for checks of Undelete).
+        if let Ok(v) = std::env::var("CHECKEN_DELETE_NEWEST") {
+            let newest = app.ledger.transactions.iter().max_by_key(|t| (t.date, t.id)).map(|t| t.id);
+            if let Some(id) = newest {
+                let before = app.ledger.transactions.len();
+                let place = app.ledger.transactions.iter().position(|t| t.id == id);
+                app.delete_txns(&[id]);
+                if v == "undo" {
+                    app.undelete();
+                    let ok = app.ledger.transactions.len() == before && app.ledger.transactions.iter().position(|t| t.id == id) == place;
+                    eprintln!("undelete check: {}", if ok { "restored in place" } else { "NOT restored" });
+                }
+            }
         }
         // CHECKEN_DEDUPE=1 opens the Remove Duplicate Imports check at start.
         if std::env::var("CHECKEN_DEDUPE").as_deref() == Ok("1") {
@@ -583,6 +603,10 @@ impl App {
         egui::Popup::menu(more).show(|ui| {
             if ui.button("Add account…").clicked() {
                 self.open_account_form(None);
+            }
+            if ui.add_enabled(self.can_undelete(), egui::Button::new("Undelete Transaction   ⌘Z")).clicked() {
+                ui.close();
+                self.undelete();
             }
             if ui.button("Save a Backup…").clicked() {
                 ui.close();
@@ -1216,6 +1240,11 @@ impl eframe::App for App {
         }
         if self.view == View::Register && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
             self.new_transaction();
+        }
+        // ⌘Z puts back the last deleted transaction(s), unless a text box is
+        // being typed in (there ⌘Z undoes typing, as usual).
+        if self.can_undelete() && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+            self.undelete();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::CTRL, egui::Key::S)) {
             self.sidebar_collapsed = !self.sidebar_collapsed;

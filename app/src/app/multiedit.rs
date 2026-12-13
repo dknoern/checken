@@ -290,6 +290,79 @@ impl App {
         Ok(())
     }
 
+    /// Deletes transactions, keeping them so Undelete can put them back.
+    pub(super) fn delete_txns(&mut self, ids: &[u64]) {
+        let gone: BTreeSet<u64> = ids.iter().copied().collect();
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for (i, t) in std::mem::take(&mut self.ledger.transactions).into_iter().enumerate() {
+            if gone.contains(&t.id) {
+                removed.push((i, t));
+            } else {
+                kept.push(t);
+            }
+        }
+        self.ledger.transactions = kept;
+        let n = removed.len();
+        if n == 0 {
+            return;
+        }
+        self.last_deleted = removed;
+        self.selected = None;
+        self.multi.clear();
+        self.form = None;
+        self.confirm_delete = false;
+        self.dirty = true;
+        let what = if n == 1 { "Transaction deleted".to_string() } else { format!("{n} transactions deleted") };
+        self.status = format!("{what}. Undelete (⌘Z) puts {} back.", if n == 1 { "it" } else { "them" });
+    }
+
+    /// Whether there's a deletion to put back.
+    pub(super) fn can_undelete(&self) -> bool {
+        !self.last_deleted.is_empty()
+    }
+
+    /// Puts the most recent deletion back exactly as it was: the same
+    /// transactions (same ids, so bank-sync links and matches still hold) in
+    /// their old places, and selects them.
+    pub(super) fn undelete(&mut self) {
+        if self.last_deleted.is_empty() {
+            self.status = "Nothing to undelete.".into();
+            return;
+        }
+        let back = std::mem::take(&mut self.last_deleted);
+        let n = back.len();
+        let ids: Vec<u64> = back.iter().map(|(_, t)| t.id).collect();
+        // Insert in the original order, so each lands at its old index.
+        for (i, t) in back {
+            // Skip one that's somehow back already (say, restored from a backup),
+            // or whose account has since been deleted.
+            if self.ledger.transactions.iter().any(|x| x.id == t.id) || self.ledger.account(t.account).is_none() {
+                continue;
+            }
+            let mut t = t;
+            if t.transfer.is_some_and(|x| self.ledger.account(x).is_none()) {
+                t.transfer = None;
+                if t.category.is_empty() {
+                    t.category = "Transfer".into();
+                }
+            }
+            let at = i.min(self.ledger.transactions.len());
+            self.ledger.transactions.insert(at, t);
+        }
+        self.form = None;
+        self.confirm_delete = false;
+        self.multi.clear();
+        if n == 1 {
+            self.selected = ids.first().copied();
+        } else {
+            self.selected = None;
+            self.multi.extend(ids.iter().copied());
+        }
+        self.dirty = true;
+        self.status = if n == 1 { "Transaction undeleted.".into() } else { format!("{n} transactions undeleted.") };
+    }
+
     /// "Delete n transactions?", from a line's right-click menu.
     pub(super) fn delete_txns_dialog(&mut self, ctx: &egui::Context) {
         let Some(ids) = self.pending_delete_txns.take() else { return };
@@ -337,14 +410,7 @@ impl App {
             close = true;
         }
         if confirm && !close {
-            let gone: BTreeSet<u64> = ids.into_iter().collect();
-            self.ledger.transactions.retain(|t| !gone.contains(&t.id));
-            self.selected = None;
-            self.multi.clear();
-            self.form = None;
-            self.confirm_delete = false;
-            self.dirty = true;
-            self.status = if n == 1 { "Transaction deleted.".into() } else { format!("{n} transactions deleted.") };
+            self.delete_txns(&ids);
             return;
         }
         if !close {

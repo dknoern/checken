@@ -104,6 +104,8 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
         true,
         &[
             &item("new_txn", "New Transaction", key(cmd, Code::KeyN)),
+            // ⌘Z is handled in the window (not here) so text boxes keep their own undo.
+            &item("undelete", "Undelete Transaction   ⌘Z", None),
             &item("new_account", "New Account…", key(cmd | Modifiers::SHIFT, Code::KeyA)),
             &item("new_report", "New Report…", key(cmd | Modifiers::ALT, Code::KeyR)),
             &PredefinedMenuItem::separator(),
@@ -205,6 +207,10 @@ impl App {
         let ids: Vec<String> = bar.rx.try_iter().collect();
         for id in ids {
             match id.as_str() {
+                "undelete" => {
+                    self.view = View::Register;
+                    self.undelete();
+                }
                 "new_txn" => {
                     self.view = View::Register;
                     self.new_transaction();

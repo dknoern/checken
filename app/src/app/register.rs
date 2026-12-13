@@ -1366,17 +1366,20 @@ impl App {
         let tip = if group { format!("Click twice to delete the {} selected transactions", picked.len()) } else { "Click twice to delete the selected transaction".into() };
         if del.on_hover_text(tip).clicked() && !picked.is_empty() {
             if self.confirm_delete {
-                let gone: BTreeSet<u64> = picked.iter().copied().collect();
-                self.ledger.transactions.retain(|t| !gone.contains(&t.id));
-                self.selected = None;
-                self.multi.clear();
-                self.form = None;
-                self.confirm_delete = false;
-                self.dirty = true;
-                self.status = if group { format!("{} transactions deleted.", gone.len()) } else { "Transaction deleted.".into() };
+                self.delete_txns(&picked);
             } else {
                 self.confirm_delete = true;
             }
+        }
+        // Puts the most recent deletion back.
+        let n = self.last_deleted.len();
+        let tip = match n {
+            0 => "Nothing deleted to put back".to_string(),
+            1 => "Put back the transaction you just deleted (⌘Z)".to_string(),
+            _ => format!("Put back the {n} transactions you just deleted (⌘Z)"),
+        };
+        if toolbar_button(ui, Icon::Undo, "Undelete", self.can_undelete(), false).on_hover_text(tip).clicked() {
+            self.undelete();
         }
     }
 
