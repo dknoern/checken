@@ -138,9 +138,177 @@ pub fn income_by_source(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_vi
     out
 }
 
+/// Which part of the money-flow chart an account's money belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pot {
+    /// Checking, cash and credit cards: money spent from.
+    Spending,
+    /// Savings, investments and other assets: money put there is saved.
+    Saving,
+    /// Loans: money put there pays debt down.
+    Debt,
+}
+
+pub fn pot(kind: AccountKind) -> Pot {
+    match kind {
+        AccountKind::Savings | AccountKind::Investment | AccountKind::Asset => Pot::Saving,
+        AccountKind::Loan => Pot::Debt,
+        _ => Pot::Spending,
+    }
+}
+
+/// Where money came from and where it went, over some dates, for the
+/// accounts in view (the money-flow chart). Each list is largest first, with
+/// amounts positive and nothing at or under half a cent.
+#[derive(Default, Debug, PartialEq)]
+pub struct MoneyFlow {
+    /// Income by category ("" for money in with no category).
+    pub income: Vec<(String, f64)>,
+    /// Spending by category ("" for money out with no category), refunds
+    /// taken off.
+    pub spending: Vec<(String, f64)>,
+    /// Money kept in a savings-type account: income paid into it, plus
+    /// transfers into it from spending accounts, less transfers back out.
+    pub saved: Vec<(u32, f64)>,
+    /// Transfers into a loan account.
+    pub debt: Vec<(u32, f64)>,
+    /// Transfers to a spending account outside the view.
+    pub moved_out: Vec<(u32, f64)>,
+    /// Money from outside the view, or taken back out of savings (more out
+    /// of a savings account than went in), or borrowed from a loan account.
+    pub drawn: Vec<(u32, f64)>,
+}
+
+/// Works out the money-flow chart's figures. Transfers count as in
+/// `transfer_flows`; a pair whose accounts are both spending accounts in view
+/// (a card payment, a cash withdrawal) moves nothing, since the spending
+/// itself is counted where it happened. Unpaired transfer lines aren't
+/// counted.
+pub fn money_flow(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_view: impl Fn(u32) -> bool) -> MoneyFlow {
+    let pot_of = |id: u32| ledger.account(id).map_or(Pot::Spending, |a| pot(a.kind));
+    let mut income: BTreeMap<String, f64> = BTreeMap::new();
+    let mut spending: BTreeMap<String, f64> = BTreeMap::new();
+    let mut saved: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut debt: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut moved_out: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut drawn: BTreeMap<u32, f64> = BTreeMap::new();
+    for t in ledger.transactions.iter().filter(|t| t.transfer.is_none() && keep(t.date) && in_view(t.account)) {
+        for (cat, amount) in t.parts() {
+            if !cat.is_empty() && is_transfer_category(cat) {
+                continue;
+            }
+            let as_income = match ledger.category_kind(cat) {
+                Some(CatKind::Income) => true,
+                Some(CatKind::Expense) => false,
+                // No category (or one not in the list): by which way the money went.
+                None => amount > 0.0,
+            };
+            let name = if ledger.category_kind(cat).is_some() { cat.to_string() } else { String::new() };
+            if as_income {
+                *income.entry(name).or_default() += amount;
+                if pot_of(t.account) == Pot::Saving {
+                    *saved.entry(t.account).or_default() += amount;
+                }
+            } else {
+                *spending.entry(name).or_default() -= amount;
+            }
+        }
+    }
+    for f in transfer_flows(ledger, &keep) {
+        let (End::Account(a), End::Account(b)) = (f.from, f.to) else { continue };
+        let v = f.amount;
+        match (in_view(a), in_view(b)) {
+            (true, true) => match (pot_of(a), pot_of(b)) {
+                (Pot::Spending, Pot::Saving) => *saved.entry(b).or_default() += v,
+                (Pot::Saving, Pot::Spending) => *saved.entry(a).or_default() -= v,
+                (Pot::Spending, Pot::Debt) => *debt.entry(b).or_default() += v,
+                (Pot::Saving, Pot::Debt) => {
+                    *saved.entry(a).or_default() -= v;
+                    *debt.entry(b).or_default() += v;
+                }
+                (Pot::Debt, Pot::Spending) => *drawn.entry(a).or_default() += v,
+                _ => {}
+            },
+            (true, false) => match pot_of(b) {
+                Pot::Saving => *saved.entry(b).or_default() += v,
+                Pot::Debt => *debt.entry(b).or_default() += v,
+                Pot::Spending => *moved_out.entry(b).or_default() += v,
+            },
+            (false, true) => *drawn.entry(a).or_default() += v,
+            (false, false) => {}
+        }
+    }
+    // More taken out of savings than put in: that money came from savings.
+    for (id, v) in saved.iter_mut() {
+        if *v < 0.0 {
+            *drawn.entry(*id).or_default() += -*v;
+            *v = 0.0;
+        }
+    }
+    fn listed<K: Ord>(m: BTreeMap<K, f64>) -> Vec<(K, f64)> {
+        let mut v: Vec<(K, f64)> = m.into_iter().map(|(k, x)| (k, (x * 100.0).round() / 100.0)).filter(|(_, x)| *x > 0.004).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v
+    }
+    MoneyFlow {
+        income: listed(income),
+        spending: listed(spending),
+        saved: listed(saved),
+        debt: listed(debt),
+        moved_out: listed(moved_out),
+        drawn: listed(drawn),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn money_flow_counts_spending_saving_and_debt_once() {
+        let mut l = Ledger::default();
+        let acct = |id, kind| Account { id, name: format!("A{id}"), kind, opening_balance: 0.0, opening_date: d(1), closed: false };
+        l.accounts = vec![
+            acct(1, AccountKind::Checking),
+            acct(2, AccountKind::Savings),
+            acct(3, AccountKind::CreditCard),
+            acct(4, AccountKind::Loan),
+            acct(5, AccountKind::Checking),
+        ];
+        l.categories = vec![
+            Category { name: "Income".into(), kind: CatKind::Income },
+            Category { name: "Income:Salary".into(), kind: CatKind::Income },
+            Category { name: "Income:Interest".into(), kind: CatKind::Income },
+            Category { name: "Food".into(), kind: CatKind::Expense },
+            Category { name: "Food:Groceries".into(), kind: CatKind::Expense },
+        ];
+        l.transactions = vec![
+            txn(1, 1, 1, 3000.0, "Income:Salary", None),
+            txn(2, 2, 2, 10.0, "Income:Interest", None),
+            // Spent on the card, then the card paid from checking: counted once.
+            txn(3, 3, 3, -200.0, "Food:Groceries", None),
+            txn(4, 1, 4, -200.0, "", Some(3)),
+            // A refund comes off.
+            txn(5, 3, 5, 20.0, "Food:Groceries", None),
+            txn(6, 1, 6, -500.0, "", Some(2)),
+            txn(7, 2, 7, -100.0, "", Some(1)),
+            txn(8, 1, 8, -300.0, "", Some(4)),
+            // To a checking account outside the view.
+            txn(9, 1, 9, -50.0, "", Some(5)),
+            txn(10, 1, 10, -7.0, "", None),
+        ];
+        let got = money_flow(&l, |_| true, |a| a != 5);
+        assert_eq!(got.income, vec![("Income:Salary".into(), 3000.0), ("Income:Interest".into(), 10.0)]);
+        assert_eq!(got.spending, vec![("Food:Groceries".into(), 180.0), (String::new(), 7.0)]);
+        assert_eq!(got.saved, vec![(2, 410.0)]);
+        assert_eq!(got.debt, vec![(4, 300.0)]);
+        assert_eq!(got.moved_out, vec![(5, 50.0)]);
+        assert!(got.drawn.is_empty());
+        // Only savings in view: the transfers in came from outside it.
+        let only = money_flow(&l, |_| true, |a| a == 2);
+        assert_eq!(only.drawn, vec![(1, 500.0)]);
+        assert_eq!(only.moved_out, vec![(1, 100.0)]);
+    }
 
     #[test]
     fn income_by_source_and_account() {

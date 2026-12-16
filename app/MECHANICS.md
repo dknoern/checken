@@ -409,6 +409,11 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   others faded to about a third; the slice under the pointer, or the slice of the table row under
   the pointer, sits 3 px out, and its row is shaded. Hovering a slice shows its name, value,
   percent and transaction count.
+- Slices and table rows are top-level categories (transfers and Uncategorized keep their own
+  labels). When every categorized line is under one top category that has subcategories — as
+  income usually is, all under "Income" — they're its subcategories instead (Salary, Dividends,
+  Other Income, Interest), shown by leaf name; a line on the top category itself is "<top>
+  (general)". Clicking one filters to that subcategory (with any deeper ones).
 - The table's headings CATEGORY, TRANSACTIONS, VALUE and PERCENT sort it; clicking the sorted
   heading reverses it. Category starts A–Z, the figures largest first; it opens by Value, largest
   first. Percent sorts with Value (it's the value's share). The sorted heading is blue and
@@ -833,18 +838,63 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     point at another data folder and Keychain entry for testing.
   - Check hook: CHECKEN_BACKUP_DIALOG=1 opens the Save a Backup window.
 
-## Transfer flow (transactions screen › Transfers tab)
+## Money flow (transactions screen › Flow tab)
 
-Not in Quicken; the person's design. A Sankey diagram of money moved between accounts over the
-register's date choice, for the accounts in view (All Accounts, a sidebar heading or kind, or
-one account: a flow shows when either end is in view). Code: src/flows.rs (tests),
-src/app/transfer_flow.rs. (It was briefly a chart-only "Money Flow" report; the person moved it
-back here and Reports no longer has it.)
-- The chart sits in a pane above the list. A bar under it (grip in the middle, vertical-resize
-  cursor) drags the pane taller or shorter: at least 140 px, and the list keeps at least 150 px.
-  Standard height 380 px; double-clicking the bar returns to it. The height lasts while the app
-  is open. The chart scales to fill the pane: node heights shrink to fit, and the room kept per
-  label shrinks with it (18 px down to 8 px).
+Not in Quicken; the person's design. A Sankey diagram over the register's date choice, for the
+accounts in view (All Accounts, a sidebar heading or kind, or one account). Code: src/flows.rs
+(tests), src/app/transfer_flow.rs. (It was briefly a chart-only "Money Flow" report; the person
+moved it back here and Reports no longer has it. The tab was called Transfers until the chart
+grew beyond transfers.)
+- The Flow tab is the chart alone, filling the rest of the screen and scaling to the window:
+  no transaction list, no search, no Category or Status pull-downs (they don't change the
+  chart) and no item count — only Dates and Accounts, plus Clear Filters while a date range or
+  a heading is picked. POCKET_LEDGER_VIEW=flow (or transfers) opens it.
+- Two views, switched at the start of the summary line: "Where Money Went" (default) and
+  "Between Accounts" (the transfer chart described below). CHECKEN_FLOW_VIEW=between starts on
+  the second.
+- Where Money Went (flows::money_flow, tested): SOURCES → MONEY IN → WHERE IT WENT → DETAIL.
+  - Accounts are spending (Checking, Cash, Credit Card), saving (Savings, Investment, Asset)
+    or debt (Loan). Non-transfer lines in view and in the dates: each part by its category's
+    type — income adds to its income category (and, paid into a saving account, to that
+    account's savings); expense adds to its category's spending (refunds come off); no category:
+    money in is "Uncategorized" income, money out "Uncategorized" spending.
+  - Paired transfers (as below; unpaired ones aren't counted): both ends in view — spending →
+    saving is saved, saving → spending comes off saved, → loan is a loan payment, loan →
+    spending is money drawn from the loan, spending ↔ spending (card payments, cash) is nothing,
+    since that spending is counted where it happened. Only the sender in view: to a saving
+    account is saved, to a loan a payment, to a spending account "Moved to other accounts".
+    Only the receiver in view: "From <account>" as a source. A saving account with more taken
+    out than put in: the difference is a "From <account>" source.
+  - Sources: the 8 largest income categories (leaf names), the rest "Other income", then the
+    "From" accounts. Middle node "Gross Income" (only income) or "Money In". If more went out
+    than came in, a grey "From balances" source makes up the difference; if less, a grey
+    "Unspent" node takes the rest.
+  - Where it went: major (top-level) spending categories largest first, each its own color (7
+    colors in turn); past 8 the rest go into grey "Other spending". Then Savings, Loan
+    payments, Moved to other accounts (each with its accounts as details), and Unspent.
+  - Detail: each major's subcategories (second level; deeper ones count under theirs), the 6
+    largest and "Other <major>"; spending on the major itself is "<major> (general)". A major
+    with no subcategories has no detail.
+  - Clicks (with "‹ Back to Flow"): an income source or a category band opens the
+    Transactions tab filtered to that category (a major takes in its subcategories); Other
+    income → Income tab; Other spending → Spending tab; a savings/loan/moved account band or a
+    "From" source → that account's register. A band into Savings, Loan payments or Moved to
+    other accounts → the Transactions tab with only those accounts' lines ("Only Savings: Rainy
+    Day Savings, Retirement Fund" under the filters; Show All or Clear Filters undoes it, another
+    register drops it); with one account, its register. Accounts all of one sidebar heading (a
+    kind, else a group) open that heading, selected in the sidebar (still narrowed to them if it
+    holds more); otherwise each of the accounts is highlighted in the sidebar instead of All
+    Transactions. Unspent only tells on hover.
+  - A bar (or its label) clicks like its band: the one band coming into it, or for a source the
+    one going out; Money In (many each way) only tells on hover. Bars and labels come before the
+    bands under them. Check hooks: CHECKEN_FLOW_CLICK=savings|loan.
+  - Summary: Money in · Spent · Saved · Loan payments · Moved out · Unspent (or "$X more went
+    out than came in").
+  - Sample data now has major categories with subcategories (Home: Rent, Utilities, Phone &
+    Internet; Food & Dining: Groceries, Dining Out, Coffee; Auto & Transport; Entertainment;
+    Shopping; Health & Fitness; Personal Care: Hair, plus a monthly haircut; Gifts; Travel).
+- In a short window, the room per label (18 px down to 2 px), the label font (13 down to 9.5
+  px) and the gaps between bars (8 px down to 1 px) shrink so every column fits.
 - Linked transfer (transfer set): money leaves the account its amount is negative in.
 - Lines with only a transfer category (Transfer, Transfer:*, Credit Card Payment, [Account]),
   no splits: an outflow pairs with an inflow of the same amount in another account, the same
@@ -857,14 +907,14 @@ back here and Reports no longer has it.)
   side's order, drawn as cubic ribbons.
 - Colors by account kind; bands into a Credit Card account are card payments (pink-red) and
   their total is shown separately.
-- Hover a band: its total and count. Click a transfer band: the list below shows only its
-  transactions, and the band stays highlighted ("Listing transfers A → B only"; click it again,
-  Show All Transfers or Clear Filters to undo). Click an income band: source → Gross Income
-  opens the Transactions tab filtered to that category ("Other income" opens the Income tab);
-  Gross Income → account opens that account's register on its Income tab. Dates are kept.
-  Either way, "‹ Back to Transfers" sits above the title and returns to the Transfers tab with
-  the accounts and dates it had (and no category filter); going anywhere else drops the link.
-  Check hook: CHECKEN_FLOW_CLICK=category|other|account.
+- Hover a band: its total and count. Click a transfer band: the Transactions tab lists only its
+  transactions ("Only transfers A → B" under the filters; Show All or Clear Filters undoes it).
+  Click an income band: source → Gross Income opens the Transactions tab filtered to that
+  category ("Other income" opens the Income tab); Gross Income → account opens that account's
+  register on its Income tab. Dates are kept. Every click puts "‹ Back to Flow" above the
+  title, which returns to the Flow tab with the accounts and dates it had (and no category or
+  transfer filter); going anywhere else drops the link.
+  Check hook: CHECKEN_FLOW_CLICK=category|other|account|transfer.
 - "Show where the money came from" (on by default) adds two columns before the accounts:
   income sources → Gross Income → the accounts the income was paid into → transfer receivers.
   Sources are income categories (leaf name, e.g. Income:Salary → "Salary"; full name if two

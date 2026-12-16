@@ -1,14 +1,12 @@
-//! The Transfers tab's flow chart: a Sankey diagram of the money moved
-//! between accounts over the register's dates, in a pane above the list whose
-//! height the person drags (the chart scales to fit it). Accounts that sent
-//! money are on the left, accounts that received it on the right (both in
-//! sidebar order); each band's width is the dollars moved from one to the
-//! other. Bands into a credit card (card payments) have their own color.
-//! Hovering a band tells its total; clicking a transfer band lists only its
-//! transactions below, clicking an income band opens its transactions.
-//! With "Show where the money came from", two columns come first: income
-//! sources (income categories) flowing into Gross Income, which flows into
-//! the accounts the income was paid into, as in a classic income Sankey.
+//! The Flow tab: a Sankey diagram filling the tab, over the register's dates
+//! and accounts, in two views. Where Money Went: income and other money in →
+//! Money In → major spending categories, savings and loan payments → their
+//! subcategories and accounts. Between Accounts: accounts that sent money on
+//! the left, accounts that received it on the right (both in sidebar order);
+//! bands into a credit card (card payments) have their own color; with "Show
+//! where the money came from", income sources → Gross Income → the accounts
+//! it was paid into come first. Each band's width is its dollars. Hovering a
+//! band tells its total; clicking it opens its transactions, with a link back.
 
 use super::*;
 use crate::flows::{self, End, Flow};
@@ -159,8 +157,198 @@ impl App {
         out
     }
 
-    /// The chart, filling the height `ui` has; returns the band clicked.
+    /// The chart, filling the height `ui` has; returns the band clicked. Two
+    /// views: where the money went (sources → Money In → major categories →
+    /// their subcategories, savings and loan payments), or the transfers
+    /// between accounts.
     fn flow_chart(&mut self, ui: &mut egui::Ui) -> Option<FlowNav> {
+        ui.add_space(6.0);
+        let d = if self.flow_between { self.transfer_diagram(ui) } else { self.money_diagram(ui) }?;
+        self.draw_sankey(ui, d)
+    }
+
+    /// The two views' switch, at the start of the summary line.
+    fn flow_view_switch(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        for (between, label, tip) in [
+            (false, "Where Money Went", "Income and other money in, flowing into spending by category and subcategory, savings and loan payments"),
+            (true, "Between Accounts", "Transfers from one account to another, with the income paid into each"),
+        ] {
+            if ui.selectable_label(self.flow_between == between, label).on_hover_text(tip).clicked() {
+                self.flow_between = between;
+            }
+        }
+        ui.add_space(10.0);
+    }
+
+    /// Where the money went: income (and money from outside the view or out
+    /// of savings) → Money In → each major spending category, Savings, Loan
+    /// payments, money moved to other accounts and what's left unspent → the
+    /// subcategories and accounts under them.
+    fn money_diagram(&mut self, ui: &mut egui::Ui) -> Option<Diagram> {
+        let mf = flows::money_flow(&self.ledger, |d| self.date_filter.keeps(d), |a| self.end_in_view(End::Account(a)));
+        let total = |v: &[(String, f64)]| v.iter().map(|x| x.1).sum::<f64>();
+        let total_a = |v: &[(u32, f64)]| v.iter().map(|x| x.1).sum::<f64>();
+        let (income, drawn) = (total(&mf.income), total_a(&mf.drawn));
+        let (spent, saved, debt, moved) = (total(&mf.spending), total_a(&mf.saved), total_a(&mf.debt), total_a(&mf.moved_out));
+        let left = income + drawn - (spent + saved + debt + moved);
+        let (unspent, short) = if left > 0.005 { (left, 0.0) } else { (0.0, if left < -0.005 { -left } else { 0.0 }) };
+
+        ui.horizontal_wrapped(|ui| {
+            self.flow_view_switch(ui);
+            ui.label(RichText::new(format!("Money in {}", money(income + drawn))).strong().color(NAVY));
+            for (what, v) in [("Spent", spent), ("Saved", saved), ("Loan payments", debt), ("Moved out", moved), ("Unspent", unspent)] {
+                if v > 0.004 {
+                    ui.label(RichText::new("·").color(MUTED));
+                    ui.label(RichText::new(format!("{what} {}", money(v))).color(Color32::from_gray(60)));
+                }
+            }
+            if short > 0.004 {
+                ui.label(RichText::new("·").color(MUTED));
+                ui.label(RichText::new(format!("{} more went out than came in", money(short))).color(RED));
+            }
+        });
+        if income + drawn + spent + saved + debt + moved < 0.005 {
+            Self::flow_empty(ui, "No money in or out in these dates.");
+            return None;
+        }
+
+        let mut d = Diagram::new(vec!["SOURCES", "MONEY IN", "WHERE IT WENT", "DETAIL"]);
+        let only_income = mf.drawn.is_empty() && short < 0.005;
+        let mid_label = if only_income { "Gross Income" } else { "Money In" };
+        let mid = d.node("mid", 1, mid_label, INCOME);
+
+        // Sources: the 8 largest income categories by leaf name, the rest as
+        // "Other income"; then money from accounts; then any shortfall.
+        let keep: Vec<&String> = mf.income.iter().take(8).map(|(c, _)| c).collect();
+        let mut srcs: Vec<(String, Option<FlowNav>, f64)> = Vec::new();
+        for (c, v) in &mf.income {
+            let (label, nav) = if !keep.contains(&c) {
+                ("Other income".to_string(), Some(FlowNav::OtherIncome))
+            } else if c.is_empty() {
+                ("Uncategorized".to_string(), None)
+            } else {
+                let clash = keep.iter().filter(|k| cat_leaf(k) == cat_leaf(c)).count() > 1;
+                (if clash { c.clone() } else { cat_leaf(c).to_string() }, Some(FlowNav::Category(c.clone())))
+            };
+            match srcs.iter_mut().find(|s| s.0 == label) {
+                Some(s) => s.2 += v,
+                None => srcs.push((label, nav, *v)),
+            }
+        }
+        for (label, nav, v) in srcs {
+            let s = d.node(&format!("in:{label}"), 0, &label, INCOME);
+            let click = if nav.is_some() { "\nClick to see these transactions" } else { "" };
+            d.link(s, mid, v, INCOME, nav, format!("{label} → {mid_label}\n{}{click}", money(v)));
+        }
+        for (a, v) in &mf.drawn {
+            let e = End::Account(*a);
+            let label = format!("From {}", self.end_name(e));
+            let s = d.node(&format!("drawn:{a}"), 0, &label, kind_color(self.end_kind(e)));
+            let tip = format!("{label}\n{}: transferred in from outside the accounts shown, or taken back out of savings\nClick to see the account", money(*v));
+            d.link(s, mid, *v, kind_color(self.end_kind(e)), Some(FlowNav::Register(*a)), tip);
+        }
+        if short > 0.004 {
+            let s = d.node("short", 0, "From balances", OTHER_GREY);
+            d.link(s, mid, short, OTHER_GREY, None, format!("From balances\n{}: more went out than came in, so it came out of the accounts' balances", money(short)));
+        }
+
+        // Spending by major category, largest first; past 8, the rest are
+        // grouped as "Other spending" with each as one of its details.
+        let mut majors: Vec<(String, f64, Vec<(String, f64)>)> = Vec::new();
+        for (c, v) in &mf.spending {
+            let top = cat_top(c).to_string();
+            match majors.iter_mut().find(|m| m.0 == top) {
+                Some(m) => {
+                    m.1 += v;
+                    m.2.push((c.clone(), *v));
+                }
+                None => majors.push((top, *v, vec![(c.clone(), *v)])),
+            }
+        }
+        majors.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let named = |top: &str| if top.is_empty() { "Uncategorized".to_string() } else { cat_leaf(top).to_string() };
+        let rest: Vec<(String, f64, Vec<(String, f64)>)> = if majors.len() > 8 { majors.split_off(7) } else { Vec::new() };
+        for (i, (top, v, parts)) in majors.iter().enumerate() {
+            let color = MAJOR_COLORS[i % MAJOR_COLORS.len()];
+            let label = named(top);
+            let m = d.node(&format!("major:{top}"), 2, &label, color);
+            let nav = (!top.is_empty()).then(|| FlowNav::Category(top.clone()));
+            let click = if nav.is_some() { "\nClick to see these transactions" } else { "" };
+            d.link(mid, m, *v, color, nav, format!("{label}\n{} spent{click}", money(*v)));
+            // Its subcategories (a deeper one counts under its subcategory).
+            let mut minors: Vec<(String, f64)> = Vec::new();
+            for (c, x) in parts {
+                let child = c.split(':').take(2).collect::<Vec<_>>().join(":");
+                match minors.iter_mut().find(|m| m.0 == child) {
+                    Some(m) => m.1 += x,
+                    None => minors.push((child, *x)),
+                }
+            }
+            if minors.len() == 1 && minors[0].0 == *top {
+                continue;
+            }
+            minors.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let more: f64 = minors.iter().skip(6).map(|m| m.1).sum();
+            minors.truncate(6);
+            if more > 0.004 {
+                minors.push((String::new(), more));
+            }
+            for (child, x) in minors {
+                let (label, nav) = if child.is_empty() {
+                    (format!("Other {}", named(top)), FlowNav::Category(top.clone()))
+                } else if child == *top {
+                    (format!("{} (general)", named(top)), FlowNav::Category(top.clone()))
+                } else {
+                    (cat_leaf(&child).to_string(), FlowNav::Category(child.clone()))
+                };
+                let n = d.node(&format!("minor:{top}:{child}"), 3, &label, color);
+                d.link(m, n, x, color, Some(nav), format!("{} › {label}\n{}\nClick to see these transactions", named(top), money(x)));
+            }
+        }
+        if !rest.is_empty() {
+            let v: f64 = rest.iter().map(|m| m.1).sum();
+            let m = d.node("major:\u{1}other", 2, "Other spending", OTHER_GREY);
+            d.link(mid, m, v, OTHER_GREY, Some(FlowNav::OtherSpending), format!("Other spending\n{}\nClick to see the Spending tab", money(v)));
+            for (top, x, _) in &rest {
+                let label = named(top);
+                let n = d.node(&format!("minor:\u{1}other:{top}"), 3, &label, OTHER_GREY);
+                let nav = (!top.is_empty()).then(|| FlowNav::Category(top.clone()));
+                d.link(m, n, *x, OTHER_GREY, nav, format!("{label}\n{}", money(*x)));
+            }
+        }
+
+        // Savings, loan payments and money moved out, each by account.
+        for (key, label, color, list, what) in [
+            ("saved", "Savings", SAVINGS, &mf.saved, "kept in savings and investments"),
+            ("debt", "Loan payments", LOAN, &mf.debt, "paid into loan accounts"),
+            ("moved", "Moved to other accounts", MOVED, &mf.moved_out, "transferred to accounts not shown"),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            let v = total_a(list);
+            let m = d.node(&format!("major:\u{1}{key}"), 2, label, color);
+            let ids: Vec<u32> = list.iter().map(|(a, _)| *a).collect();
+            let nav = FlowNav::Accounts(label.to_string(), ids);
+            d.link(mid, m, v, color, Some(nav), format!("{label}\n{}: {what}\nClick to see these accounts' transactions", money(v)));
+            for (a, x) in list {
+                let name = self.end_name(End::Account(*a));
+                let n = d.node(&format!("minor:\u{1}{key}:{a}"), 3, &name, color);
+                d.link(m, n, *x, color, Some(FlowNav::Register(*a)), format!("{label} › {name}\n{}\nClick to see the account", money(*x)));
+            }
+        }
+        if unspent > 0.004 {
+            let m = d.node("major:\u{1}unspent", 2, "Unspent", UNSPENT);
+            d.link(mid, m, unspent, UNSPENT, None, format!("Unspent\n{}: came in but wasn't spent, saved or moved, so it's still in the accounts", money(unspent)));
+        }
+        Some(d)
+    }
+
+    /// Between accounts: (with income) sources → Gross Income → the accounts
+    /// it was paid into, which with the other senders → the accounts they
+    /// transferred to.
+    fn transfer_diagram(&mut self, ui: &mut egui::Ui) -> Option<Diagram> {
         let (matched, unmatched) = self.shown_flows();
         let mut flows: Vec<Flow> = matched;
         if self.flow_unmatched {
@@ -173,10 +361,8 @@ impl App {
         let income = if self.flow_income { self.income_links() } else { Vec::new() };
         let gross: f64 = income.iter().map(|x| x.3).sum();
 
-        // The summary line.
-        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.add_space(8.0);
+            self.flow_view_switch(ui);
             if self.flow_income && gross > 0.004 {
                 ui.label(RichText::new(format!("Gross income {}", money(gross))).strong().color(NAVY));
                 ui.label(RichText::new("·").color(MUTED));
@@ -198,62 +384,30 @@ impl App {
             }
         });
         if flows.is_empty() && income.is_empty() {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                let msg = if un_n > 0 {
-                    "No transfers between accounts here, only unmatched ones (tick Show unmatched to see them)."
-                } else {
-                    "No income or transfers between accounts in these dates."
-                };
-                ui.label(RichText::new(msg).color(MUTED));
-            });
-            ui.add_space(6.0);
+            let msg = if un_n > 0 {
+                "No transfers between accounts here, only unmatched ones (tick Show unmatched to see them)."
+            } else {
+                "No income or transfers between accounts in these dates."
+            };
+            Self::flow_empty(ui, msg);
             return None;
         }
 
-        // ---- The diagram as columns of nodes and links between them. ----
-        // With income: [sources] → [Gross Income] → [accounts paid into, and
-        // senders] → [receivers]. Without: [senders] → [receivers].
-        #[derive(Clone, PartialEq)]
-        enum Key {
-            Source(String, String),
-            Gross,
-            Acct(End),
-        }
-        struct SNode {
-            key: Key,
-            col: usize,
-            label: String,
-            color: Color32,
-            inflow: f64,
-            outflow: f64,
-            rect: Rect,
-        }
-        struct SLink {
-            from: usize,
-            to: usize,
-            amount: f64,
-            color: Color32,
-            /// Where a click on it goes.
-            nav: FlowNav,
-            tip: String,
-        }
         let with_income = !income.is_empty();
-        let (acct_col, recv_col) = if with_income { (2, 3) } else { (0, 1) };
-        let mut nodes: Vec<SNode> = Vec::new();
-        let node = |nodes: &mut Vec<SNode>, key: Key, col: usize, label: String, color: Color32| -> usize {
-            if let Some(i) = nodes.iter().position(|n| n.key == key && n.col == col) {
-                return i;
-            }
-            nodes.push(SNode { key, col, label, color, inflow: 0.0, outflow: 0.0, rect: Rect::NOTHING });
-            nodes.len() - 1
+        let mut d = if with_income {
+            Diagram::new(vec!["SOURCES", "INCOME", "ACCOUNTS", "TRANSFERRED TO"])
+        } else {
+            Diagram::new(vec!["ACCOUNTS", "TRANSFERRED TO"])
         };
-        let mut links: Vec<SLink> = Vec::new();
-        const INCOME: Color32 = Color32::from_rgb(0x2f, 0x9a, 0x5a);
+        let (acct_col, recv_col) = if with_income { (2, 3) } else { (0, 1) };
+        // Accounts keep sidebar order in their columns.
+        let acct = |d: &mut Diagram, e: End, col: usize| -> usize {
+            let i = d.node(&format!("acct:{e:?}"), col, &self.end_name(e), kind_color(self.end_kind(e)));
+            d.nodes[i].order = self.end_order(e);
+            i
+        };
         if with_income {
-            let g = node(&mut nodes, Key::Gross, 1, "Gross Income".into(), INCOME);
-            // Sources, largest first.
+            let g = d.node("gross", 1, "Gross Income", INCOME);
             let mut srcs: Vec<(String, String, f64)> = Vec::new();
             for (l, f, _, v) in &income {
                 match srcs.iter_mut().find(|(a, b, _)| a == l && b == f) {
@@ -263,13 +417,10 @@ impl App {
             }
             srcs.sort_by(|a, b| b.2.total_cmp(&a.2));
             for (l, f, v) in srcs {
-                let s = node(&mut nodes, Key::Source(l.clone(), f.clone()), 0, l.clone(), INCOME);
-                let tip = format!("{l} → Gross Income\n{}", money(v));
-                let tip = format!("{tip}\nClick to see these transactions");
+                let s = d.node(&format!("src:{l}|{f}"), 0, &l, INCOME);
                 let nav = if f.is_empty() { FlowNav::OtherIncome } else { FlowNav::Category(f.clone()) };
-                links.push(SLink { from: s, to: g, amount: v, color: INCOME, nav, tip });
+                d.link(s, g, v, INCOME, Some(nav), format!("{l} → Gross Income\n{}\nClick to see these transactions", money(v)));
             }
-            // Gross Income into each account, in sidebar order.
             let mut per_acct: Vec<(u32, f64)> = Vec::new();
             for (_, _, a, v) in &income {
                 match per_acct.iter_mut().find(|(x, _)| x == a) {
@@ -277,34 +428,20 @@ impl App {
                     None => per_acct.push((*a, *v)),
                 }
             }
-            per_acct.sort_by_key(|(a, _)| self.end_order(End::Account(*a)));
             for (a, v) in per_acct {
                 let e = End::Account(a);
-                let n = node(&mut nodes, Key::Acct(e), acct_col, self.end_name(e), kind_color(self.end_kind(e)));
+                let n = acct(&mut d, e, acct_col);
                 let tip = format!("Gross Income → {}\n{} paid in\nClick to see this income", self.end_name(e), money(v));
-                links.push(SLink { from: g, to: n, amount: v, color: INCOME, nav: FlowNav::Account(a), tip });
+                d.link(g, n, v, INCOME, Some(FlowNav::Account(a)), tip);
             }
         }
-        // Transfers: senders (in the accounts column) → receivers, sidebar order.
-        let mut senders: Vec<End> = flows.iter().map(|f| f.from).collect();
-        let mut receivers: Vec<End> = flows.iter().map(|f| f.to).collect();
-        for v in [&mut senders, &mut receivers] {
-            v.sort_by_key(|e| self.end_order(*e));
-            v.dedup();
-        }
-        for e in &senders {
-            node(&mut nodes, Key::Acct(*e), acct_col, self.end_name(*e), kind_color(self.end_kind(*e)));
-        }
-        for e in &receivers {
-            node(&mut nodes, Key::Acct(*e), recv_col, self.end_name(*e), kind_color(self.end_kind(*e)));
-        }
-        for f in flows.iter() {
-            let a = node(&mut nodes, Key::Acct(f.from), acct_col, self.end_name(f.from), kind_color(self.end_kind(f.from)));
-            let b = node(&mut nodes, Key::Acct(f.to), recv_col, self.end_name(f.to), kind_color(self.end_kind(f.to)));
+        for f in &flows {
+            let a = acct(&mut d, f.from, acct_col);
+            let b = acct(&mut d, f.to, recv_col);
             let card = self.end_kind(f.to) == Some(AccountKind::CreditCard) && f.from != End::Unmatched;
             let what = if card { "card payment" } else { "transfer" };
             let tip = format!(
-                "{} → {}\n{} in {} {what}{}\nClick to list them below",
+                "{} → {}\n{} in {} {what}{}\nClick to see these transfers",
                 self.end_name(f.from),
                 self.end_name(f.to),
                 money(f.amount),
@@ -312,27 +449,32 @@ impl App {
                 if f.count == 1 { "" } else { "s" }
             );
             let color = if card { CARD_PAYMENT } else { kind_color(self.end_kind(f.from)) };
-            links.push(SLink { from: a, to: b, amount: f.amount, color, nav: FlowNav::Transfer(f.from, f.to), tip });
+            d.link(a, b, f.amount, color, Some(FlowNav::Transfer(f.from, f.to)), tip);
         }
-        // The accounts column keeps sidebar order: income-only accounts and
-        // senders together.
-        let order_of = |k: &Key| match k {
-            Key::Acct(e) => self.end_order(*e),
-            _ => (0, 0, String::new()),
-        };
-        for l in &links {
-            nodes[l.from].outflow += l.amount;
-            nodes[l.to].inflow += l.amount;
-        }
-        let ncols = if with_income { 4 } else { 2 };
+        Some(d)
+    }
+
+    /// The note shown instead of an empty chart.
+    fn flow_empty(ui: &mut egui::Ui, msg: &str) {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(msg).color(MUTED));
+        });
+        ui.add_space(6.0);
+    }
+
+    /// Lays out and draws a diagram in the height `ui` has left; returns the
+    /// band clicked.
+    fn draw_sankey(&mut self, ui: &mut egui::Ui, d: Diagram) -> Option<FlowNav> {
+        let Diagram { heads, mut nodes, links } = d;
+        let ncols = heads.len().max(2);
         let mut cols: Vec<Vec<usize>> = vec![Vec::new(); ncols];
         for (i, n) in nodes.iter().enumerate() {
-            cols[n.col].push(i);
+            cols[n.col.min(ncols - 1)].push(i);
         }
-        for (c, col) in cols.iter_mut().enumerate() {
-            if c == acct_col || c == recv_col {
-                col.sort_by_key(|&i| order_of(&nodes[i].key));
-            }
+        for col in cols.iter_mut() {
+            col.sort_by(|&a, &b| nodes[a].order.cmp(&nodes[b].order));
         }
 
         // Layout.
@@ -340,7 +482,7 @@ impl App {
         // The chart fills the pane: what's left of it under the summary line.
         let height = (ui.available_height() - 30.0).max(90.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height + 26.0), Sense::hover());
-        let label_w = (rect.width() * if with_income { 0.16 } else { 0.22 }).clamp(140.0, 260.0);
+        let label_w = (rect.width() * if ncols > 2 { 0.16 } else { 0.22 }).clamp(140.0, 260.0);
         let node_w = 14.0;
         let gap = 8.0;
         let area = Rect::from_min_max(egui::pos2(rect.left() + label_w, rect.top() + 22.0), egui::pos2(rect.right() - label_w, rect.bottom() - 4.0));
@@ -357,7 +499,11 @@ impl App {
         // Small nodes are spread out so each keeps room for its label.
         // Where that would run past the bottom, the scale shrinks to fit (and
         // in a short pane, the room per label too).
-        let label_room = (area.height() / tallest).clamp(8.0, 18.0);
+        let label_room = (area.height() * 0.92 / tallest).clamp(2.0, 18.0);
+        // In a short pane the gaps between bars shrink too.
+        let gap = gap.min(area.height() * 0.25 / tallest).max(1.0);
+        // Labels shrink with the room they have (and skip any that would overlap).
+        let font_px = (label_room - 3.0).clamp(9.5, 13.0);
         let stack = |k: f32, col: &[usize]| -> (Vec<f32>, Vec<f32>, f32) {
             let hs: Vec<f32> = col.iter().map(|&i| (value(&nodes[i]) as f32 * k).max(2.0)).collect();
             let mut tops: Vec<f32> = Vec::with_capacity(hs.len());
@@ -372,7 +518,7 @@ impl App {
             }
             (hs, tops, (y - gap).max(0.0))
         };
-        for _ in 0..6 {
+        for _ in 0..12 {
             let used = cols.iter().map(|c| stack(k, c).2).fold(0.0f32, f32::max);
             if used <= area.height() + 0.5 {
                 break;
@@ -429,18 +575,16 @@ impl App {
             })
             .collect();
 
-        let pointer = ui.ctx().pointer_hover_pos().filter(|p| area.expand(2.0).contains(*p));
-        let hovered = pointer.and_then(|p| bands.iter().filter(|b| b.contains(p)).min_by(|a, b| links[a.flow].amount.total_cmp(&links[b.flow].amount)).map(|b| b.flow));
-        let p = ui.painter().clone();
-        let head = |c: usize| -> &'static str {
-            match (with_income, c) {
-                (true, 0) => "SOURCES",
-                (true, 1) => "INCOME",
-                (true, 2) | (false, 0) => "ACCOUNTS",
-                _ => "TRANSFERRED TO",
-            }
+        let pointer = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p));
+        // A bar under the pointer comes before the bands beside it.
+        let on_node = pointer.and_then(|q| nodes.iter().position(|n| n.rect.expand2(egui::vec2(4.0, 1.0)).contains(q)));
+        let hovered = if on_node.is_some() {
+            None
+        } else {
+            pointer.and_then(|p| bands.iter().filter(|b| b.contains(p)).min_by(|a, b| links[a.flow].amount.total_cmp(&links[b.flow].amount)).map(|b| b.flow))
         };
-        for c in 0..ncols {
+        let p = ui.painter().clone();
+        for (c, head) in heads.iter().enumerate() {
             let x = col_x(c);
             let (pos, align) = if c == 0 {
                 (egui::pos2(x, rect.top() + 6.0), Align2::LEFT_TOP)
@@ -449,10 +593,10 @@ impl App {
             } else {
                 (egui::pos2(x + node_w / 2.0, rect.top() + 6.0), Align2::CENTER_TOP)
             };
-            p.text(pos, align, head(c), FontId::proportional(11.0), Color32::from_gray(110));
+            p.text(pos, align, *head, FontId::proportional(11.0), Color32::from_gray(110));
         }
         // The band whose transfers the list shows stands out.
-        let picked = links.iter().position(|l| matches!(l.nav, FlowNav::Transfer(a, b) if self.flow_pick == Some((a, b))));
+        let picked = links.iter().position(|l| matches!(l.nav, Some(FlowNav::Transfer(a, b)) if self.flow_pick == Some((a, b))));
         for b in &bands {
             let focus = hovered == Some(b.flow) || picked == Some(b.flow);
             let alpha = if focus {
@@ -469,7 +613,7 @@ impl App {
         // column's to its right, middle columns' on a light chip to the right
         // (a label is left out where it would overlap the one above; its node
         // still tells on hover).
-        let mut node_tip: Option<String> = None;
+        let mut label_hits: Vec<(Rect, usize)> = Vec::new();
         for (c, col) in cols.iter().enumerate() {
             let mut last_y = f32::NEG_INFINITY;
             for &i in col {
@@ -477,9 +621,9 @@ impl App {
                 p.rect_filled(nd.rect, 2.0, nd.color);
                 let cy = nd.rect.center().y;
                 let amount = value(nd);
-                if cy - last_y >= 17.0 {
+                if cy - last_y >= font_px + 2.0 {
                     let label = format!("{}  {}", nd.label, money_whole(amount));
-                    let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(13.0), Color32::from_gray(30));
+                    let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(font_px), Color32::from_gray(30));
                     // Middle columns have the space up to the next column.
                     let room = if c == 0 || c + 1 == ncols { label_w - 14.0 } else { (col_x(c + 1) - col_x(c)) * 0.8 };
                     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
@@ -489,119 +633,150 @@ impl App {
                     } else {
                         egui::pos2(nd.rect.right() + 8.0, cy - g.size().y / 2.0)
                     };
+                    let label_rect = Rect::from_min_size(pos, g.size());
                     if c != 0 && c + 1 != ncols {
-                        p.rect_filled(Rect::from_min_size(pos, g.size()).expand2(egui::vec2(4.0, 1.0)), 3.0, Color32::from_white_alpha(225));
+                        p.rect_filled(label_rect.expand2(egui::vec2(4.0, 1.0)), 3.0, Color32::from_white_alpha(225));
                     }
                     p.galley(pos, g, Color32::from_gray(30));
+                    label_hits.push((label_rect, i));
                     last_y = cy;
-                }
-                if pointer.is_some_and(|q| nd.rect.expand2(egui::vec2(4.0, 1.0)).contains(q)) {
-                    node_tip = Some(match &nd.key {
-                        Key::Gross => format!("Gross income {}", money(nd.inflow)),
-                        Key::Source(l, _) => format!("{l}: {} of income", money(nd.outflow)),
-                        Key::Acct(_) if nd.inflow > 0.004 && nd.outflow > 0.004 => {
-                            format!("{}: {} in, {} sent on", nd.label, money(nd.inflow), money(nd.outflow))
-                        }
-                        Key::Acct(_) if nd.inflow > 0.004 => format!("{} received {}", nd.label, money(nd.inflow)),
-                        Key::Acct(_) => format!("{} sent {}", nd.label, money(nd.outflow)),
-                    });
                 }
             }
         }
 
-        // Hover tells; a click on a band opens its transactions.
-        let resp = ui.interact(area, ui.scope_id().with("flow_chart"), Sense::click());
-        let mut clicked = None;
-        if let Some(i) = hovered {
-            let l = &links[i];
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(l.tip.clone());
-            if resp.clicked() {
-                clicked = Some(l.nav.clone());
+        // Hover tells; a click on a bar or its label, or else on a band,
+        // opens its transactions. A bar goes where its one band in goes (a
+        // source, where its one band out goes).
+        let on_node = on_node.or_else(|| pointer.and_then(|q| label_hits.iter().find(|(r, _)| r.contains(q)).map(|h| h.1)));
+        let node_nav = |i: usize| -> Option<FlowNav> {
+            let ins: Vec<&SLink> = links.iter().filter(|l| l.to == i).collect();
+            let outs: Vec<&SLink> = links.iter().filter(|l| l.from == i).collect();
+            match (ins.as_slice(), outs.as_slice()) {
+                ([one], _) => one.nav.clone(),
+                ([], [one]) => one.nav.clone(),
+                _ => None,
             }
-        } else if let Some(t) = node_tip {
-            resp.on_hover_text(t);
-        }
+        };
+        let resp = ui.interact(rect, ui.scope_id().with("flow_chart"), Sense::click());
+        let (tip, nav) = if let Some(i) = on_node {
+            let nd = &nodes[i];
+            let (a, b) = (nd.inflow, nd.outflow);
+            let mut tip = if a > 0.004 && b > 0.004 && (a - b).abs() > 0.005 {
+                format!("{}: {} in, {} out", nd.label, money(a), money(b))
+            } else {
+                format!("{}: {}", nd.label, money(a.max(b)))
+            };
+            let nav = node_nav(i);
+            if nav.is_some() {
+                tip.push_str("\nClick to see these transactions");
+            }
+            (Some(tip), nav)
+        } else if let Some(i) = hovered {
+            (Some(links[i].tip.clone()), links[i].nav.clone())
+        } else {
+            (None, None)
+        };
+        let resp = if nav.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let resp = match tip {
+            Some(t) => resp.on_hover_text(t),
+            None => resp,
+        };
+        let clicked = if resp.clicked() { nav } else { None };
         ui.add_space(4.0);
         clicked
     }
 
-    /// The Transfers tab's upper pane: the chart, sized to the pane, and a
-    /// bar under it to drag the list up or down (double-click: back to the
-    /// standard height).
-    pub(super) fn transfers_pane(&mut self, ui: &mut egui::Ui) {
-        const MIN_PANE: f32 = 140.0;
-        // The list keeps at least this much room under the bar.
-        const MIN_LIST: f32 = 150.0;
-        let w = ui.available_width();
-        let max_h = (ui.available_height() - MIN_LIST).max(MIN_PANE);
-        let h = self.flow_pane_h.clamp(MIN_PANE, max_h);
+    /// The Flow tab: the chart alone, filling the rest of the screen (it
+    /// scales to the window).
+    pub(super) fn flow_tab(&mut self, ui: &mut egui::Ui) {
+        let size = ui.available_size();
         let nav = ui
-            .allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_height(h);
-                ui.set_max_height(h);
+            .allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                ui.set_min_height(size.y);
                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                 self.flow_chart(ui)
             })
             .inner;
-        // The bar: a line with a grip in the middle.
-        let (bar, resp) = ui.allocate_exact_size(egui::vec2(w, 12.0), Sense::click_and_drag());
-        let active = resp.hovered() || resp.dragged();
-        let p = ui.painter();
-        p.hline(bar.x_range(), bar.center().y, Stroke::new(1.0, if active { ACCENT } else { LINE }));
-        let grip = Rect::from_center_size(bar.center(), egui::vec2(44.0, 6.0));
-        p.rect_filled(grip, 3.0, if active { ACCENT } else { Color32::from_gray(190) });
-        let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to give the chart or the list more room; double-click for the standard size");
-        if resp.dragged() {
-            self.flow_pane_h = (h + resp.drag_delta().y).clamp(MIN_PANE, max_h);
-        } else if resp.double_clicked() {
-            self.flow_pane_h = FLOW_PANE_DEFAULT;
-        } else {
-            self.flow_pane_h = h;
-        }
         if let Some(nav) = nav {
             self.flow_nav(nav);
         }
-        self.flow_pick_chip(ui);
     }
 
-    /// A band clicked: a transfer band lists only its transfers below (again:
-    /// all of them); an income band opens its transactions over the same dates.
+    /// A band clicked: its transactions over the same dates, on the
+    /// Transactions tab (a transfer band's transfers only), an Income or
+    /// Spending tab, or an account's register, with "Back to Flow".
     pub(super) fn flow_nav(&mut self, nav: FlowNav) {
-        // An income band leaves the Transfers tab: remember it for "Back to Transfers".
         let back = (self.acct_filter, self.scope, self.date_filter);
-        if !matches!(nav, FlowNav::Transfer(..)) {
-            self.back_flow = Some(back);
-        }
+        self.back_flow = Some(back);
         match nav {
             FlowNav::Transfer(a, b) => {
-                self.flow_pick = if self.flow_pick == Some((a, b)) { None } else { Some((a, b)) };
+                self.reg_tab = register::RegTab::Transactions;
+                self.flow_pick = Some((a, b));
             }
             FlowNav::Category(c) => {
                 self.reg_tab = register::RegTab::Transactions;
                 self.cat_filter = Some(c);
             }
             FlowNav::OtherIncome => self.reg_tab = register::RegTab::Income,
-            FlowNav::Account(id) => {
+            FlowNav::OtherSpending => self.reg_tab = register::RegTab::Spending,
+            // One account: its own register.
+            FlowNav::Accounts(_, ids) if ids.len() == 1 => self.flow_nav(FlowNav::Register(ids[0])),
+            FlowNav::Accounts(label, ids) => {
+                // Accounts under one sidebar heading (a kind, else a group): that
+                // heading, selected there, narrowed to these accounts if it holds
+                // more. Otherwise each of them is highlighted in the sidebar.
+                let accts: Vec<&Account> = ids.iter().filter_map(|i| self.ledger.account(*i)).collect();
+                let same = |f: &dyn Fn(&Account) -> Scope| accts.first().map(|a| f(a)).filter(|s| accts.iter().all(|a| f(a) == *s));
+                let scope = same(&|a| Scope::Kind(a.kind)).or_else(|| same(&|a| Scope::Group(a.kind.list_group())));
+                if let Some(s) = scope {
+                    let dates = self.date_filter;
+                    self.open_scope(s);
+                    self.date_filter = dates;
+                    // (Opening the heading cleared it.)
+                    self.back_flow = Some(back);
+                    let under: Vec<u32> = self.ledger.accounts.iter().filter(|a| s.includes(a)).map(|a| a.id).collect();
+                    if under.iter().any(|a| !ids.contains(a)) {
+                        self.flow_accts = Some((label, ids));
+                    }
+                } else {
+                    self.flow_accts = Some((label, ids));
+                }
+                self.reg_tab = register::RegTab::Transactions;
+            }
+            FlowNav::Account(id) | FlowNav::Register(id) => {
                 let dates = self.date_filter;
                 self.open_register(Some(id));
                 self.date_filter = dates;
-                self.reg_tab = register::RegTab::Income;
+                self.reg_tab = if matches!(nav, FlowNav::Account(_)) { register::RegTab::Income } else { register::RegTab::Transactions };
                 // (Opening the account's register cleared it.)
                 self.back_flow = Some(back);
             }
         }
     }
 
-    /// Under the bar, when a transfer band was clicked: which accounts the
-    /// list shows, and a way to list every transfer.
+    /// Under the filters, after a band was clicked: which transfers or
+    /// accounts the list shows, and a way back to every transaction.
     pub(super) fn flow_pick_chip(&mut self, ui: &mut egui::Ui) {
+        if let Some((label, ids)) = self.flow_accts.clone() {
+            let names: Vec<String> = ids.iter().map(|a| self.ledger.account_name(*a)).collect();
+            let mut clear = false;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Only {label}: {}", names.join(", "))).strong().color(NAVY));
+                if ui.small_button("Show All").on_hover_text("Show every account again (the dates stay)").clicked() {
+                    clear = true;
+                }
+            });
+            if clear {
+                self.flow_accts = None;
+            }
+        }
         let Some((a, b)) = self.flow_pick else { return };
         let mut clear = false;
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(format!("Listing transfers {} → {} only", self.end_name(a), self.end_name(b))).color(ACCENT).strong());
-            if ui.small_button("Show All Transfers").clicked() {
+            ui.label(RichText::new(format!("Only transfers {} → {}", self.end_name(a), self.end_name(b))).strong().color(NAVY));
+            if ui.small_button("Show All").on_hover_text("Show every transaction again (the dates stay)").clicked() {
                 clear = true;
             }
         });
@@ -620,9 +795,83 @@ pub(super) enum FlowNav {
     Category(String),
     /// The income categories grouped as "Other income": the Income tab.
     OtherIncome,
+    /// The categories grouped as "Other spending": the Spending tab.
+    OtherSpending,
     /// The income paid into an account: its register's Income tab.
     Account(u32),
+    /// An account's register.
+    Register(u32),
+    /// Savings, Loan payments...: those accounts' transactions (its name, the accounts).
+    Accounts(String, Vec<u32>),
 }
 
-/// The chart pane's standard height.
-pub(super) const FLOW_PANE_DEFAULT: f32 = 380.0;
+/// A diagram ready to lay out: its column headings, nodes and links.
+struct Diagram {
+    heads: Vec<&'static str>,
+    nodes: Vec<SNode>,
+    links: Vec<SLink>,
+}
+
+/// A node: one bar in a column.
+struct SNode {
+    key: String,
+    col: usize,
+    label: String,
+    color: Color32,
+    /// Where it sits in its column (first added first, unless set).
+    order: (usize, usize, String),
+    inflow: f64,
+    outflow: f64,
+    rect: Rect,
+}
+
+/// A band from one node to another.
+struct SLink {
+    from: usize,
+    to: usize,
+    amount: f64,
+    color: Color32,
+    /// Where a click on it goes (nowhere for None).
+    nav: Option<FlowNav>,
+    tip: String,
+}
+
+impl Diagram {
+    fn new(heads: Vec<&'static str>) -> Diagram {
+        Diagram { heads, nodes: Vec::new(), links: Vec::new() }
+    }
+
+    /// The node with this key in this column, added if it isn't there yet.
+    fn node(&mut self, key: &str, col: usize, label: &str, color: Color32) -> usize {
+        if let Some(i) = self.nodes.iter().position(|n| n.key == key && n.col == col) {
+            return i;
+        }
+        let order = (self.nodes.len(), 0, String::new());
+        self.nodes.push(SNode { key: key.to_string(), col, label: label.to_string(), color, order, inflow: 0.0, outflow: 0.0, rect: Rect::NOTHING });
+        self.nodes.len() - 1
+    }
+
+    fn link(&mut self, from: usize, to: usize, amount: f64, color: Color32, nav: Option<FlowNav>, tip: String) {
+        self.nodes[from].outflow += amount;
+        self.nodes[to].inflow += amount;
+        self.links.push(SLink { from, to, amount, color, nav, tip });
+    }
+}
+
+/// Income bands and nodes.
+const INCOME: Color32 = Color32::from_rgb(0x2f, 0x9a, 0x5a);
+/// Major spending categories, in turn (their subcategories share the color).
+const MAJOR_COLORS: [Color32; 7] = [
+    Color32::from_rgb(0xd9, 0x48, 0x6a),
+    Color32::from_rgb(0xc9, 0x9a, 0x2e),
+    Color32::from_rgb(0x3d, 0x7f, 0xd9),
+    Color32::from_rgb(0x8a, 0x52, 0xe6),
+    Color32::from_rgb(0xe0, 0x8a, 0x2c),
+    Color32::from_rgb(0x2a, 0xa1, 0x9b),
+    Color32::from_rgb(0x9c, 0x5b, 0x8e),
+];
+const SAVINGS: Color32 = Color32::from_rgb(0x23, 0x8b, 0x6e);
+const LOAN: Color32 = Color32::from_rgb(0xb0, 0x6a, 0x2c);
+const MOVED: Color32 = Color32::from_rgb(0x6b, 0x9e, 0xe8);
+const UNSPENT: Color32 = Color32::from_gray(175);
+const OTHER_GREY: Color32 = Color32::from_gray(140);

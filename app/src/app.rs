@@ -138,8 +138,8 @@ struct App {
     /// With back_home: a category's transactions opened from the Budgets page
     /// (its month, and whether Budgets itself had "Back to Home"), to go back to.
     back_budget: Option<(NaiveDate, bool)>,
-    /// Opened from an income band in the Transfers tab's chart: the register
-    /// it was in (account, heading, dates), for "Back to Transfers".
+    /// Opened from a band in the Flow tab's chart: the register it was in
+    /// (account, heading, dates), for "Back to Flow".
     back_flow: Option<(Option<u32>, Option<Scope>, register::DateFilter)>,
     /// The Transactions tab showing one subscription's transactions only:
     /// (the service's name, its transaction ids). Clear Filters, its ✕ or
@@ -165,14 +165,20 @@ struct App {
     /// (each transaction with its place in the list). Kept until the next
     /// deletion or until Checken quits.
     last_deleted: Vec<(usize, Transaction)>,
-    /// The Transfers tab: the band clicked (its transactions are listed).
+    /// Savings, Loan payments or Moved to other accounts clicked in the Flow
+    /// chart: (its name, its accounts); the list shows only their lines until
+    /// Show All, Clear Filters or another register.
+    flow_accts: Option<(String, Vec<u32>)>,
+    /// A transfer band clicked in the Flow chart: the list shows only its
+    /// transactions until Show All, Clear Filters or Back to Flow.
     flow_pick: Option<(crate::flows::End, crate::flows::End)>,
-    /// The Transfers tab: also chart transfers whose other account is unknown.
+    /// The Flow tab: also chart transfers whose other account is unknown.
     flow_unmatched: bool,
-    /// The Transfers tab: also chart income sources → Gross Income → accounts.
+    /// The Flow tab: also chart income sources → Gross Income → accounts.
     flow_income: bool,
-    /// The Transfers tab: the chart pane's height, as dragged.
-    flow_pane_h: f32,
+    /// The Flow tab: chart the transfers between accounts instead of
+    /// where the money went.
+    flow_between: bool,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -271,11 +277,12 @@ impl App {
             view,
             acct_filter,
             scope: None,
-            // POCKET_LEDGER_VIEW=spending|subscriptions opens the register on that tab (for checks).
+            // POCKET_LEDGER_VIEW=spending|income|subscriptions|flow opens the register on that tab (for checks).
             reg_tab: match env.as_str() {
                 "spending" => register::RegTab::Spending,
+                "income" => register::RegTab::Income,
                 "subscriptions" => register::RegTab::Subscriptions,
-                "transfers" => register::RegTab::Transfers,
+                "flow" | "transfers" => register::RegTab::Flow,
                 _ => register::RegTab::Transactions,
             },
             subs: subs::SubsState::from_env(),
@@ -344,10 +351,11 @@ impl App {
             pending_delete_txns: None,
             last_deleted: Vec::new(),
             flow_pick: None,
+            flow_accts: None,
             flow_unmatched: false,
             flow_income: true,
-            // CHECKEN_FLOW_PANE=<px> starts the chart pane at that height (for checks).
-            flow_pane_h: std::env::var("CHECKEN_FLOW_PANE").ok().and_then(|v| v.parse().ok()).unwrap_or(transfer_flow::FLOW_PANE_DEFAULT),
+            // CHECKEN_FLOW_VIEW=between starts the chart on transfers between accounts (for checks).
+            flow_between: std::env::var("CHECKEN_FLOW_VIEW").as_deref() == Ok("between"),
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -481,15 +489,21 @@ impl App {
                 }
             }
         }
-        // CHECKEN_FLOW_CLICK=category|other|account clicks an income band in the
-        // Transfers chart (Salary, Other income, into account 1), for checks.
+        // CHECKEN_FLOW_CLICK=category|other|account|transfer clicks a band in the
+        // Flow chart (Salary, Other income, into account 1, the largest transfer), for checks.
         if let Ok(v) = std::env::var("CHECKEN_FLOW_CLICK") {
             let nav = match v.as_str() {
-                "account" => transfer_flow::FlowNav::Account(1),
-                "other" => transfer_flow::FlowNav::OtherIncome,
-                _ => transfer_flow::FlowNav::Category("Income:Salary".into()),
+                "account" => Some(transfer_flow::FlowNav::Account(1)),
+                "other" => Some(transfer_flow::FlowNav::OtherIncome),
+                "transfer" => app.shown_flows().0.first().map(|f| transfer_flow::FlowNav::Transfer(f.from, f.to)),
+                // The sample's savings accounts (Rainy Day Savings, Retirement Fund).
+                "savings" => Some(transfer_flow::FlowNav::Accounts("Savings".into(), vec![2, 5])),
+                "loan" => Some(transfer_flow::FlowNav::Accounts("Loan payments".into(), vec![6])),
+                _ => Some(transfer_flow::FlowNav::Category("Income:Salary".into())),
             };
-            app.flow_nav(nav);
+            if let Some(nav) = nav {
+                app.flow_nav(nav);
+            }
         }
         // CHECKEN_DEDUPE=1 opens the Remove Duplicate Imports check at start.
         if std::env::var("CHECKEN_DEDUPE").as_deref() == Ok("1") {
@@ -508,6 +522,7 @@ impl App {
             self.back_subs = None;
             self.back_budget = None;
             self.back_flow = None;
+            self.flow_accts = None;
             self.svc_filter = None;
             self.multi.clear();
         }
@@ -521,6 +536,7 @@ impl App {
         self.back_subs = None;
         self.back_budget = None;
         self.back_flow = None;
+        self.flow_accts = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -542,6 +558,7 @@ impl App {
         self.back_subs = None;
         self.back_budget = None;
         self.back_flow = None;
+        self.flow_accts = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);
@@ -835,7 +852,10 @@ impl App {
         const TOTAL_H: f32 = 40.0;
         let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).max_height((ui.available_height() - TOTAL_H).max(60.0)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            let all_selected = on_register && self.acct_filter.is_none() && self.scope.is_none();
+            // Accounts picked from the Flow chart's Savings, Loan payments... are
+            // highlighted themselves, instead of All Transactions.
+            let flow_picked = |id: u32| on_register && self.acct_filter.is_none() && self.flow_accts.as_ref().is_some_and(|(_, ids)| ids.contains(&id));
+            let all_selected = on_register && self.acct_filter.is_none() && self.scope.is_none() && self.flow_accts.is_none();
             if account_row(ui, "All Transactions", None, None, all_selected, true).clicked() {
                 goto = Some(None);
             }
@@ -872,7 +892,7 @@ impl App {
                         goscope = Some(Scope::Kind(kind));
                     }
                     for a in of_kind {
-                        let selected = on_register && self.acct_filter == Some(a.id);
+                        let selected = (on_register && self.acct_filter == Some(a.id)) || flow_picked(a.id);
                         let dot = self.has_uncleared(a.id).then_some(DOT_BLUE);
                         let resp = account_row(ui, &a.name, Some(self.bal(a.id)), dot, selected, false);
                         if resp.clicked() {

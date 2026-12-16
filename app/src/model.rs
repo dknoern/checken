@@ -1136,26 +1136,37 @@ impl Ledger {
             acct(5, "Retirement Fund", AccountKind::Investment, 41250.00),
             acct(6, "Car Loan", AccountKind::Loan, -9800.00),
         ];
-        let cats: [(&str, CatKind); 19] = [
+        // Major categories with their subcategories, as Quicken's list has them.
+        let cats: [(&str, CatKind); 29] = [
             ("Income", CatKind::Income),
             ("Income:Salary", CatKind::Income),
             ("Income:Interest", CatKind::Income),
             ("Income:Dividends", CatKind::Income),
             ("Income:Other Income", CatKind::Income),
-            ("Rent", CatKind::Expense),
-            ("Groceries", CatKind::Expense),
-            ("Dining Out", CatKind::Expense),
-            ("Utilities", CatKind::Expense),
-            ("Phone & Internet", CatKind::Expense),
-            ("Gas & Fuel", CatKind::Expense),
-            ("Auto Loan", CatKind::Expense),
-            ("Insurance", CatKind::Expense),
+            ("Home", CatKind::Expense),
+            ("Home:Rent", CatKind::Expense),
+            ("Home:Utilities", CatKind::Expense),
+            ("Home:Phone & Internet", CatKind::Expense),
+            ("Food & Dining", CatKind::Expense),
+            ("Food & Dining:Groceries", CatKind::Expense),
+            ("Food & Dining:Dining Out", CatKind::Expense),
+            ("Food & Dining:Coffee", CatKind::Expense),
+            ("Auto & Transport", CatKind::Expense),
+            ("Auto & Transport:Gas & Fuel", CatKind::Expense),
+            ("Auto & Transport:Auto Insurance", CatKind::Expense),
             ("Entertainment", CatKind::Expense),
+            ("Entertainment:Movies", CatKind::Expense),
+            ("Entertainment:Music & Streaming", CatKind::Expense),
+            ("Entertainment:News", CatKind::Expense),
             ("Shopping", CatKind::Expense),
-            ("Health", CatKind::Expense),
+            ("Shopping:Online", CatKind::Expense),
+            ("Shopping:Software", CatKind::Expense),
+            ("Health & Fitness", CatKind::Expense),
+            ("Health & Fitness:Pharmacy", CatKind::Expense),
             ("Gifts", CatKind::Expense),
             ("Travel", CatKind::Expense),
             ("Personal Care", CatKind::Expense),
+            ("Personal Care:Hair", CatKind::Expense),
         ];
         l.categories = cats.iter().map(|(n, k)| Category { name: n.to_string(), kind: *k }).collect();
 
@@ -1189,56 +1200,57 @@ impl Ledger {
         let day = |m: NaiveDate, d: u32| m.with_day(d.min(28)).unwrap();
         for k in 0..4 {
             let m = start + Months::new(k);
-            add(&mut l, 1, day(m, 1), "Maple Street Apartments", "Rent", -1450.00, None);
+            add(&mut l, 1, day(m, 1), "Maple Street Apartments", "Home:Rent", -1450.00, None);
             add(&mut l, 1, day(m, 1), "Acme Corp Payroll", "Income:Salary", 2185.40, None);
             add(&mut l, 1, day(m, 15), "Acme Corp Payroll", "Income:Salary", 2185.40, None);
-            add(&mut l, 1, day(m, 4), "City Power & Light", "Utilities", -rnd(68.0, 112.0), None);
-            add(&mut l, 1, day(m, 9), "Brightline Wireless", "Phone & Internet", -95.00, None);
+            add(&mut l, 1, day(m, 4), "City Power & Light", "Home:Utilities", -rnd(68.0, 112.0), None);
+            add(&mut l, 1, day(m, 9), "Brightline Wireless", "Home:Phone & Internet", -95.00, None);
             add(&mut l, 1, day(m, 12), "Lakeside Auto Finance", "", -325.00, Some(6));
             add(&mut l, 1, day(m, 16), "Transfer to savings", "", -400.00, Some(2));
             add(&mut l, 1, day(m, 20), "Rewards Card payment", "", -rnd(300.0, 400.0), Some(3));
-            add(&mut l, 1, day(m, 22), "Harbor Insurance", "Insurance", -128.75, None);
+            add(&mut l, 1, day(m, 22), "Harbor Insurance", "Auto & Transport:Auto Insurance", -128.75, None);
             add(&mut l, 2, day(m, 28), "Interest earned", "Income:Interest", rnd(6.0, 9.5), None);
             // Dividends paid into the retirement fund each month.
             add(&mut l, 5, day(m, 26), "Index Fund Dividend", "Income:Dividends", rnd(95.0, 140.0), None);
             add(&mut l, 1, day(m, 6), "ATM withdrawal", "", -100.00, Some(4));
             for w in 0..4u32 {
-                add(&mut l, 1, day(m, 3 + w * 7), "Green Basket Market", "Groceries", -rnd(62.0, 148.0), None);
-                add(&mut l, 3, day(m, 5 + w * 7), "Corner Bistro", "Dining Out", -rnd(18.0, 64.0), None);
-                add(&mut l, 4, day(m, 2 + w * 7), "Daily Grind Coffee", "Dining Out", -rnd(4.5, 9.0), None);
+                add(&mut l, 1, day(m, 3 + w * 7), "Green Basket Market", "Food & Dining:Groceries", -rnd(62.0, 148.0), None);
+                add(&mut l, 3, day(m, 5 + w * 7), "Corner Bistro", "Food & Dining:Dining Out", -rnd(18.0, 64.0), None);
+                add(&mut l, 4, day(m, 2 + w * 7), "Daily Grind Coffee", "Food & Dining:Coffee", -rnd(4.5, 9.0), None);
             }
-            add(&mut l, 3, day(m, 7), "QuickFuel Station", "Gas & Fuel", -rnd(38.0, 55.0), None);
-            add(&mut l, 3, day(m, 21), "QuickFuel Station", "Gas & Fuel", -rnd(38.0, 55.0), None);
-            add(&mut l, 3, day(m, 11), "Starlight Cinema", "Entertainment", -rnd(24.0, 42.0), None);
-            add(&mut l, 3, day(m, 18), "Online Marketplace", "Shopping", -rnd(25.0, 140.0), None);
-            add(&mut l, 3, day(m, 25), "Streamly", "Entertainment", -15.99, None);
+            add(&mut l, 3, day(m, 7), "QuickFuel Station", "Auto & Transport:Gas & Fuel", -rnd(38.0, 55.0), None);
+            add(&mut l, 3, day(m, 21), "QuickFuel Station", "Auto & Transport:Gas & Fuel", -rnd(38.0, 55.0), None);
+            add(&mut l, 3, day(m, 11), "Starlight Cinema", "Entertainment:Movies", -rnd(24.0, 42.0), None);
+            add(&mut l, 3, day(m, 18), "Online Marketplace", "Shopping:Online", -rnd(25.0, 140.0), None);
+            add(&mut l, 3, day(m, 25), "Streamly", "Entertainment:Music & Streaming", -15.99, None);
             // A few more subscriptions, one billed under two descriptions.
-            add(&mut l, 3, day(m, 8), "TuneWave Music", "Entertainment", -10.99, None);
+            add(&mut l, 3, day(m, 8), "TuneWave Music", "Entertainment:Music & Streaming", -10.99, None);
             let news = if k == 2 { "DAILYLEDGER.COM*SUB" } else { "Daily Ledger Digital" };
-            add(&mut l, 1, day(m, 3), news, "Entertainment", -4.00, None);
-            add(&mut l, 1, day(m, 14), "Neighborhood Pharmacy", "Health", -rnd(12.0, 45.0), None);
+            add(&mut l, 1, day(m, 3), news, "Entertainment:News", -4.00, None);
+            add(&mut l, 1, day(m, 14), "Neighborhood Pharmacy", "Health & Fitness:Pharmacy", -rnd(12.0, 45.0), None);
+            add(&mut l, 3, day(m, 19), "Clip & Curl Salon", "Personal Care:Hair", -32.00, None);
         }
         // A marketplace sale, a yearly backup plan, and a partial refund from Streamly.
         add(&mut l, 1, day(start + Months::new(2), 10), "Marketplace sale", "Income:Other Income", 180.00, None);
-        add(&mut l, 3, day(start + Months::new(1), 17), "CloudVault Backup", "Shopping", -99.00, None);
-        add(&mut l, 3, day(start + Months::new(2), 27), "Streamly", "Entertainment", 5.00, None);
+        add(&mut l, 3, day(start + Months::new(1), 17), "CloudVault Backup", "Shopping:Software", -99.00, None);
+        add(&mut l, 3, day(start + Months::new(2), 27), "Streamly", "Entertainment:Music & Streaming", 5.00, None);
         let plan: [(&str, f64); 16] = [
             ("Income:Salary", 4370.80),
             ("Income:Interest", 8.00),
             ("Income:Dividends", 115.00),
-            ("Rent", 1450.00),
-            ("Groceries", 450.00),
-            ("Dining Out", 200.00),
-            ("Utilities", 100.00),
-            ("Phone & Internet", 95.00),
-            ("Gas & Fuel", 100.00),
-            ("Insurance", 130.00),
-            ("Entertainment", 60.00),
-            ("Shopping", 100.00),
-            ("Health", 40.00),
+            ("Home:Rent", 1450.00),
+            ("Food & Dining:Groceries", 450.00),
+            ("Food & Dining:Dining Out", 200.00),
+            ("Home:Utilities", 100.00),
+            ("Home:Phone & Internet", 95.00),
+            ("Auto & Transport:Gas & Fuel", 100.00),
+            ("Auto & Transport:Auto Insurance", 130.00),
+            ("Entertainment:Music & Streaming", 60.00),
+            ("Shopping:Online", 100.00),
+            ("Health & Fitness:Pharmacy", 40.00),
             ("Gifts", 50.00),
             ("Travel", 150.00),
-            ("Personal Care", 30.00),
+            ("Personal Care:Hair", 30.00),
         ];
         for k in 0..4 {
             let m = start + Months::new(k);

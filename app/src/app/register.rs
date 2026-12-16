@@ -12,8 +12,8 @@ pub enum RegTab {
     Income,
     /// Recurring subscriptions by service for a year (see subs.rs).
     Subscriptions,
-    /// Money moved between accounts, as a flow chart (see transfer_flow.rs).
-    Transfers,
+    /// The money-flow chart only, no list (see transfer_flow.rs).
+    Flow,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -262,6 +262,7 @@ pub struct RowsKey {
     search: String,
     sort: Vec<(SortCol, bool)>,
     flow: Option<(crate::flows::End, crate::flows::End)>,
+    flow_accts: Option<Vec<u32>>,
     svc: Option<(String, usize, Option<u64>)>,
     use_cat: bool,
     day: NaiveDate,
@@ -269,7 +270,10 @@ pub struct RowsKey {
 
 /// One category's share in the Spending / Income chart.
 struct Slice {
+    /// What picking it filters by (a category's full name, or a label).
     name: String,
+    /// What the chart and table show.
+    label: String,
     count: usize,
     value: f64,
 }
@@ -361,7 +365,8 @@ impl App {
             || !self.search.trim().is_empty()
             || (self.acct_filter.is_none() && self.scope.is_some())
             || self.svc_filter.is_some()
-            || (self.reg_tab == RegTab::Transfers && self.flow_pick.is_some())
+            || self.flow_pick.is_some()
+            || self.flow_accts.is_some()
     }
 
     /// Whether the open tab's Category pull-down lists this category: every
@@ -370,7 +375,7 @@ impl App {
     fn tab_offers(&self, name: &str) -> bool {
         match (self.reg_tab, self.ledger.category_kind(name)) {
             (RegTab::Transactions | RegTab::Subscriptions, _) | (_, None) => true,
-            (RegTab::Transfers, Some(_)) => is_transfer_category(name),
+            (RegTab::Flow, Some(_)) => is_transfer_category(name),
             (RegTab::Income, Some(k)) => k == CatKind::Income,
             (RegTab::Spending, Some(k)) => k != CatKind::Income,
         }
@@ -411,7 +416,8 @@ impl App {
             status: self.status_filter,
             search: self.search.clone(),
             sort: self.reg_sort.clone(),
-            flow: if self.reg_tab == RegTab::Transfers { self.flow_pick } else { None },
+            flow: self.flow_pick,
+            flow_accts: self.flow_accts.as_ref().map(|(_, ids)| ids.clone()),
             svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
             use_cat: use_cat_filter,
             day: today(),
@@ -498,19 +504,19 @@ impl App {
     fn find_visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
         let needle = self.search.to_lowercase();
         let mut rows = self.all_rows();
-        // The Transfers tab lists transfers; a clicked band, only its own.
-        let flow_ids = if self.reg_tab == RegTab::Transfers { self.flow_pick_txns() } else { None };
+        // A transfer band clicked in the Flow chart: only its transactions.
+        let flow_ids = self.flow_pick_txns();
         rows.retain(|r| {
             let t = &self.ledger.transactions[r.txn];
             let tab_ok = match self.reg_tab {
                 RegTab::Transactions | RegTab::Subscriptions => true,
                 RegTab::Spending => self.is_spending(t),
                 RegTab::Income => self.is_income(t),
-                RegTab::Transfers => {
-                    (t.transfer.is_some() || t.parts().iter().any(|(c, _)| is_transfer_category(c)))
-                        && flow_ids.as_ref().is_none_or(|ids| ids.contains(&t.id))
-                }
-            };
+                // (The Flow tab shows no list; these are its transfers.)
+                RegTab::Flow => t.transfer.is_some() || t.parts().iter().any(|(c, _)| is_transfer_category(c)),
+            } && flow_ids.as_ref().is_none_or(|ids| ids.contains(&t.id))
+                // Savings, Loan payments... clicked in the Flow chart: those accounts' lines.
+                && self.flow_accts.as_ref().is_none_or(|(_, ids)| ids.contains(&r.account));
             let cat_ok = !use_cat_filter
                 || self.cat_filter.as_ref().is_none_or(|c| {
                     *c == self.chart_name(t, r.account)
@@ -604,17 +610,18 @@ impl App {
         };
         // Opened from Home (a transaction, category or payee): a way back, above the title.
         // Opened from a report (Show in Register, a Details line): back to that report.
-        // Opened from an income band in the Transfers chart: back to the chart.
+        // Opened from a band in the Flow chart: back to the chart.
         if let Some((acct, scope, dates)) = self.back_flow {
-            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Transfers").size(14.0).color(ACCENT)).frame(false));
-            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Transfers chart, as you left it").clicked() {
+            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Flow").size(14.0).color(ACCENT)).frame(false));
+            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Flow chart, as you left it").clicked() {
                 match scope {
                     Some(s) => self.open_scope(s),
                     None => self.open_register(acct),
                 }
                 self.date_filter = dates;
                 self.cat_filter = None;
-                self.reg_tab = RegTab::Transfers;
+                self.flow_pick = None;
+                self.reg_tab = RegTab::Flow;
             }
             ui.add_space(-2.0);
         } else if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
@@ -661,7 +668,7 @@ impl App {
                     (RegTab::Transactions, "Transactions"),
                     (RegTab::Spending, "Spending"),
                     (RegTab::Income, "Income"),
-                    (RegTab::Transfers, "Transfers"),
+                    (RegTab::Flow, "Flow"),
                     (RegTab::Subscriptions, "Subscriptions"),
                 ] {
                     if tab_pill(ui, label, self.reg_tab == tab).clicked() && self.reg_tab != tab {
@@ -672,10 +679,13 @@ impl App {
                         }
                     }
                 }
-                right_or_after(ui, 320.0, |ui| {
-                    let hint = if self.reg_tab == RegTab::Subscriptions { "🔍 Search Services" } else { "🔍 Search All Visible Columns" };
-                    search_box(ui, &mut self.search, hint, 320.0, None);
-                });
+                // The Flow tab has no list to search.
+                if self.reg_tab != RegTab::Flow {
+                    right_or_after(ui, 320.0, |ui| {
+                        let hint = if self.reg_tab == RegTab::Subscriptions { "🔍 Search Services" } else { "🔍 Search All Visible Columns" };
+                        search_box(ui, &mut self.search, hint, 320.0, None);
+                    });
+                }
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -711,6 +721,14 @@ impl App {
                     self.date_filter = DateFilter::Custom(a, b);
                 }
                 self.account_picker(ui, if custom { 150.0 } else { 200.0 });
+                // The Flow chart only goes by dates and accounts.
+                if self.reg_tab == RegTab::Flow {
+                    let dates_or_group = self.date_filter != DateFilter::All || (self.acct_filter.is_none() && self.scope.is_some());
+                    if dates_or_group && green_button(ui, "Clear Filters").clicked() {
+                        clear = true;
+                    }
+                    return;
+                }
                 // Category, between Accounts and Status, as in Quicken.
                 let cat_label = self.cat_filter.clone().unwrap_or_else(|| "All Categories".into());
                 let mut cat_pick: Option<Option<String>> = None;
@@ -759,6 +777,10 @@ impl App {
                     ui.add(egui::Label::new(count).extend());
                 });
             });
+            // One transfer band's transactions, clicked in the Flow chart.
+            if self.reg_tab != RegTab::Flow {
+                self.flow_pick_chip(ui);
+            }
             // One subscription's transactions, picked on the Subscriptions tab.
             if self.reg_tab != RegTab::Subscriptions
                 && let Some((name, _)) = &self.svc_filter
@@ -787,6 +809,7 @@ impl App {
             self.cat_filter = None;
             self.svc_filter = None;
             self.flow_pick = None;
+            self.flow_accts = None;
             // A group of accounts ("All Banking Accounts") goes back to All Accounts;
             // a single account's register stays that account's.
             if self.acct_filter.is_none() {
@@ -798,9 +821,12 @@ impl App {
             self.subscriptions_tab(ui);
             return;
         }
-        if self.reg_tab == RegTab::Transfers {
-            self.transfers_pane(ui);
-        } else if self.reg_tab != RegTab::Transactions {
+        // The Flow tab is the chart alone, filling the screen.
+        if self.reg_tab == RegTab::Flow {
+            self.flow_tab(ui);
+            return;
+        }
+        if self.reg_tab != RegTab::Transactions {
             self.category_chart(ui);
         }
         // The headings sit right under the filter bar, as in Quicken.
@@ -889,27 +915,47 @@ impl App {
 
     fn category_chart(&mut self, ui: &mut egui::Ui) {
         let spending = self.reg_tab == RegTab::Spending;
-        let mut slices: Vec<Slice> = Vec::new();
+        // Each part with its full category (true), or the label a transfer or
+        // an uncategorized line shows (false).
+        let mut raw: Vec<(String, f64, bool)> = Vec::new();
         for r in self.visible_rows(false) {
             let t = &self.ledger.transactions[r.txn];
-            let parts: Vec<(String, f64)> = if t.splits.is_empty() {
-                vec![(self.chart_name(t, r.account), r.amount)]
-            } else {
-                t.splits
-                    .iter()
-                    .filter(|s| (self.ledger.category_kind(&s.category) == Some(CatKind::Income)) != spending)
-                    .map(|s| (cat_top(&Self::part_name(&s.category)).to_string(), s.amount))
-                    .collect()
-            };
-            for (name, amount) in parts {
-                let v = if spending { -amount } else { amount };
-                match slices.iter_mut().find(|s| s.name == name) {
-                    Some(s) => {
-                        s.count += 1;
-                        s.value += v;
-                    }
-                    None => slices.push(Slice { name, count: 1, value: v }),
+            if t.splits.is_empty() {
+                if t.transfer.is_some() || t.category.is_empty() {
+                    raw.push((self.category_text(t, r.account), r.amount, false));
+                } else {
+                    raw.push((t.category.clone(), r.amount, true));
                 }
+            } else {
+                for s in t.splits.iter().filter(|s| (self.ledger.category_kind(&s.category) == Some(CatKind::Income)) != spending) {
+                    raw.push((Self::part_name(&s.category), s.amount, !s.category.is_empty()));
+                }
+            }
+        }
+        // Slices are top categories, as Quicken's are; but when everything is
+        // under one top category (income usually is all "Income"), its
+        // subcategories instead, so the ring shows how it divides.
+        let tops: std::collections::BTreeSet<&str> = raw.iter().filter(|p| p.2).map(|p| cat_top(&p.0)).collect();
+        let single = tops.iter().next().copied().filter(|t| tops.len() == 1 && self.ledger.has_subcategories(t)).map(str::to_string);
+        let mut slices: Vec<Slice> = Vec::new();
+        for (full, amount, is_cat) in raw {
+            let (name, label) = match (&single, is_cat) {
+                (Some(top), true) if full.contains(':') => {
+                    let child = full.split(':').take(2).collect::<Vec<_>>().join(":");
+                    let label = cat_leaf(&child).to_string();
+                    (child, label)
+                }
+                (Some(top), true) => (top.clone(), format!("{} (general)", cat_leaf(top))),
+                (None, true) => (cat_top(&full).to_string(), cat_top(&full).to_string()),
+                (_, false) => (full.clone(), full),
+            };
+            let v = if spending { -amount } else { amount };
+            match slices.iter_mut().find(|s| s.name == name) {
+                Some(s) => {
+                    s.count += 1;
+                    s.value += v;
+                }
+                None => slices.push(Slice { name, label, count: 1, value: v }),
             }
         }
         // The ring keeps largest-first order (and so each category's colour)
@@ -921,7 +967,7 @@ impl App {
         order.sort_by(|&a, &b| {
             let (x, y) = (&slices[a], &slices[b]);
             let o = match sort_col {
-                CatCol::Category => x.name.to_lowercase().cmp(&y.name.to_lowercase()),
+                CatCol::Category => x.label.to_lowercase().cmp(&y.label.to_lowercase()),
                 CatCol::Count => x.count.cmp(&y.count),
                 // Percent is the value's share, so it sorts the same way.
                 CatCol::Value | CatCol::Percent => x.value.total_cmp(&y.value),
@@ -949,7 +995,7 @@ impl App {
                 let pct = if charted > 0.0 { s.value / charted * 100.0 } else { 0.0 };
                 let verb = if chosen == Some(i) { "Click to show every category" } else { "Click to show only these transactions" };
                 let ring = ring.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-                ring.on_hover_text(format!("{}  ·  {}  ·  {:.2}%\n{} transaction{}\n{verb}", s.name, money(s.value), pct, s.count, if s.count == 1 { "" } else { "s" }));
+                ring.on_hover_text(format!("{}  ·  {}  ·  {:.2}%\n{} transaction{}\n{verb}", s.label, money(s.value), pct, s.count, if s.count == 1 { "" } else { "s" }));
             }
             if ring.clicked()
                 && let Some(i) = wedge
@@ -1016,7 +1062,7 @@ impl App {
                         p.circle_filled(egui::pos2(r.left() + 16.0, r.center().y), 7.0, col);
                         let f = FontId::proportional(15.5);
                         let dark = Color32::from_gray(20);
-                        p.text(egui::pos2(cn, r.center().y), egui::Align2::LEFT_CENTER, &s.name, f.clone(), dark);
+                        p.text(egui::pos2(cn, r.center().y), egui::Align2::LEFT_CENTER, &s.label, f.clone(), dark);
                         p.text(egui::pos2(cc, r.center().y), egui::Align2::RIGHT_CENTER, s.count.to_string(), f.clone(), dark);
                         p.text(egui::pos2(cv, r.center().y), egui::Align2::RIGHT_CENTER, money(s.value), f.clone(), amount_color(s.value));
                         let pct = if charted > 0.0 && s.value > 0.0 { format!("{:.2}%", s.value / charted * 100.0) } else { "—".into() };
