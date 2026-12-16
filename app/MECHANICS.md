@@ -838,6 +838,43 @@ the newest build the website lists in https://checken.org/downloads.json (writte
     point at another data folder and Keychain entry for testing.
   - Check hook: CHECKEN_BACKUP_DIALOG=1 opens the Save a Backup window.
 
+## Account names are unique
+
+Code: Ledger::account_named / unique_account_name / fix_duplicate_account_names (model.rs,
+tested), accounts.rs.
+- Two accounts can't share a name; names compare ignoring case and spaces at the ends.
+- Add Account / Account Settings: a taken name shows "You already have an account called
+  “X”." under the name as it's typed; Finish then refuses with the same note plus "Choose another
+  name, or if they're the same account, use Merge Into… on its right-click menu." Renaming an
+  account to its own name (or a different case of it) is fine. Left blank, the name is the kind
+  ("Checking"), or "Checking 2", "Checking 3"... if that's taken.
+- File import and bank connections making a new account take "Name 2", "Name 3"... when the
+  name is taken.
+- Data saved before this with repeated names: when it's opened (or restored from a backup), the
+  first keeps its name and each later one gets the next free "Name 2"...
+- Check hook: POCKET_LEDGER_ADD=banking|edit with CHECKEN_ACCOUNT_NAME=<name> types a name.
+
+## Merge Into… (an account's right-click menu, sidebar or Home)
+
+Not in Quicken as such; asked for by a user whose card was imported as two accounts.
+Code: Ledger::merge_accounts / merge_preview (model.rs, tested), accounts.rs.
+- The menu reads Account Settings…, Rename…, the bank items, Hide…, Merge Into…, Delete….
+- Merge Into… opens a window: "Keep:" lists every other account in sidebar order (open ones
+  first, each with its kind, hidden ones marked). Picking one says what will happen: how many
+  transactions move, that the opening balance is added to the kept account's (so the total
+  stays the same), how many transfers between the two are removed, and what happens to a bank
+  connection. Merge stays greyed until an account is picked; Cancel or Escape closes it.
+- Merging: a safety copy first ("ledger before merging accounts <date time>.json"); every
+  transaction of the merged account moves to the kept one; transfers to it point at the kept
+  one; a linked transfer between the two (now from an account to itself) is removed; the kept
+  account's opening balance gains the other's (to the cent) and its opening date becomes the
+  earlier of the two; the merged account is removed. Its bank connection moves to the kept
+  account if that has none, otherwise it's dropped (and forgotten if nothing else uses it).
+  Then the kept account's register opens, with "Merged X into Y: N transactions moved[, M
+  transfers between them removed]." Transfer-category lines (not linked) stay as they are.
+- Check hooks: CHECKEN_MERGE=<from name>[><into name>] opens the window (the second picked);
+  with CHECKEN_MERGE_NOW=1 it merges at once.
+
 ## Money flow (transactions screen › Flow tab)
 
 Not in Quicken; the person's design. A Sankey diagram over the register's date choice, for the

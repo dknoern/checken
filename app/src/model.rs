@@ -669,6 +669,7 @@ pub fn ledger_from_text(text: &str, password: Option<&str>) -> Result<Ledger, Re
     };
     let mut l: Ledger = serde_json::from_slice(&plain).map_err(|_| ReadError::Other("it isn't a Checken backup".into()))?;
     l.normalize_categories();
+    l.fix_duplicate_account_names();
     Ok(l)
 }
 
@@ -775,6 +776,8 @@ impl Ledger {
             },
         };
         l.normalize_categories();
+        // Accounts saved under the same name get names of their own.
+        l.fix_duplicate_account_names();
         l
     }
 
@@ -854,6 +857,82 @@ impl Ledger {
 
     pub fn account(&self, id: u32) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// The account (other than `except`) already called `name`, ignoring
+    /// case and spaces at the ends.
+    pub fn account_named(&self, name: &str, except: Option<u32>) -> Option<&Account> {
+        let name = name.trim();
+        self.accounts.iter().find(|a| Some(a.id) != except && a.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// `base`, or "base 2", "base 3"... the first no other account has.
+    pub fn unique_account_name(&self, base: &str, except: Option<u32>) -> String {
+        let base = base.trim();
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.account_named(&name, except).is_some() {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// Gives any account that shares its name with an earlier one a name of
+    /// its own ("Visa 2"), for data saved before names had to differ.
+    /// Returns how many were renamed.
+    pub fn fix_duplicate_account_names(&mut self) -> usize {
+        let mut renamed = 0;
+        for i in 0..self.accounts.len() {
+            let (id, name) = (self.accounts[i].id, self.accounts[i].name.clone());
+            let earlier = self.accounts[..i].iter().any(|a| a.name.trim().eq_ignore_ascii_case(name.trim()));
+            if earlier {
+                let fresh = self.unique_account_name(&name, Some(id));
+                self.accounts[i].name = fresh;
+                renamed += 1;
+            }
+        }
+        renamed
+    }
+
+    /// Merges account `from` into `into` (one account imported twice under
+    /// two names, say): its transactions move into `into`, transfers to it
+    /// point at `into`, its opening balance is added to `into`'s (from the
+    /// earlier of the two dates), and it's removed, so the total balance stays
+    /// the same. A linked transfer between the two would now go from the
+    /// account to itself, moving nothing, so it's removed. Returns (moved,
+    /// removed).
+    pub fn merge_accounts(&mut self, from: u32, into: u32) -> (usize, usize) {
+        if from == into || self.account(into).is_none() {
+            return (0, 0);
+        }
+        let Some(src) = self.account(from).cloned() else { return (0, 0) };
+        let counts = self.merge_preview(from, into);
+        for t in &mut self.transactions {
+            if t.account == from {
+                t.account = into;
+            }
+            if t.transfer == Some(from) {
+                t.transfer = Some(into);
+            }
+        }
+        self.transactions.retain(|t| !(t.account == into && t.transfer == Some(into)));
+        if let Some(dst) = self.accounts.iter_mut().find(|a| a.id == into) {
+            dst.opening_balance = ((dst.opening_balance + src.opening_balance) * 100.0).round() / 100.0;
+            dst.opening_date = dst.opening_date.min(src.opening_date);
+        }
+        self.accounts.retain(|a| a.id != from);
+        counts
+    }
+
+    /// How many transactions `merge_accounts(from, into)` would move, and
+    /// how many transfers between the two it would remove.
+    pub fn merge_preview(&self, from: u32, into: u32) -> (usize, usize) {
+        let between = |t: &&Transaction| (t.account == from && t.transfer == Some(into)) || (t.account == into && t.transfer == Some(from));
+        let removed = self.transactions.iter().filter(between).count();
+        let own_removed = self.transactions.iter().filter(between).filter(|t| t.account == from).count();
+        let own = self.transactions.iter().filter(|t| t.account == from).count();
+        (own - own_removed, removed)
     }
 
     pub fn account_name(&self, id: u32) -> String {
@@ -1331,6 +1410,69 @@ pub fn parse_date(s: &str) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_names_stay_different() {
+        let d = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let acct = |id, name: &str| Account { id, name: name.into(), kind: AccountKind::CreditCard, opening_balance: 0.0, opening_date: d, closed: false };
+        let mut l = Ledger::default();
+        l.accounts = vec![acct(1, "Visa"), acct(2, "visa "), acct(3, "Visa 2"), acct(4, "Amex")];
+        // Taken ignoring case and spaces at the ends; an account's own name isn't.
+        assert_eq!(l.account_named(" VISA", None).map(|a| a.id), Some(1));
+        assert!(l.account_named("Amex", Some(4)).is_none());
+        assert_eq!(l.unique_account_name("Amex", None), "Amex 2");
+        assert_eq!(l.unique_account_name("Amex", Some(4)), "Amex");
+        // Saved duplicates get names of their own, the first keeping its name.
+        assert_eq!(l.fix_duplicate_account_names(), 1);
+        let names: Vec<&str> = l.accounts.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Visa", "visa 3", "Visa 2", "Amex"]);
+        assert_eq!(l.fix_duplicate_account_names(), 0);
+    }
+
+    #[test]
+    fn merging_accounts_keeps_the_total() {
+        let d = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let acct = |id, kind, opening, day| Account { id, name: format!("A{id}"), kind, opening_balance: opening, opening_date: d + chrono::Days::new(day), closed: false };
+        let txn = |id, account, amount, transfer: Option<u32>| Transaction {
+            id,
+            account,
+            date: d,
+            number: String::new(),
+            payee: String::new(),
+            category: if transfer.is_some() { String::new() } else { "Dining".into() },
+            memo: String::new(),
+            amount,
+            cleared: Cleared::No,
+            transfer,
+            splits: Vec::new(),
+        };
+        let mut l = Ledger::default();
+        // The same card imported twice: once as "checking" (2), once as a card (3).
+        l.accounts = vec![acct(1, AccountKind::Checking, 1000.0, 0), acct(2, AccountKind::Checking, -50.0, 0), acct(3, AccountKind::CreditCard, -100.0, 5)];
+        l.transactions = vec![
+            txn(1, 2, -20.0, None),
+            txn(2, 2, -30.0, None),
+            txn(3, 3, -40.0, None),
+            // A payment from checking into the duplicate: now into the card.
+            txn(4, 1, -60.0, Some(2)),
+            // A transfer between the two duplicates moves nothing once merged.
+            txn(5, 2, -15.0, Some(3)),
+        ];
+        let total = |l: &Ledger| l.accounts.iter().map(|a| l.balance(a.id)).sum::<f64>();
+        let before = total(&l);
+        assert_eq!(l.merge_preview(2, 3), (2, 1));
+        assert_eq!(l.merge_accounts(2, 3), (2, 1));
+        assert!(l.account(2).is_none());
+        let card = l.account(3).unwrap();
+        assert_eq!((card.opening_balance, card.opening_date), (-150.0, d));
+        assert!(l.transactions.iter().all(|t| t.account != 2 && t.transfer != Some(2)));
+        assert_eq!(l.transactions.iter().find(|t| t.id == 4).unwrap().transfer, Some(3));
+        assert!(l.transactions.iter().all(|t| t.id != 5));
+        assert!((total(&l) - before).abs() < 0.001);
+        // Into itself, or an account that isn't there: nothing happens.
+        assert_eq!(l.merge_accounts(3, 3), (0, 0));
+        assert_eq!(l.merge_accounts(3, 99), (0, 0));
+    }
 
     /// Moving the data folder away and back, and refusing a folder that
     /// already has data. Uses the password store, so it runs only when asked,

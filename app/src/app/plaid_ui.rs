@@ -1169,12 +1169,7 @@ impl App {
                 }
                 Choice::New(kind) => {
                     let id = self.ledger.next_account_id();
-                    let mut name = b.name.clone();
-                    let mut n = 2;
-                    while self.ledger.accounts.iter().any(|a| a.name.eq_ignore_ascii_case(&name)) {
-                        name = format!("{} {n}", b.name);
-                        n += 1;
-                    }
+                    let name = self.ledger.unique_account_name(&b.name, None);
                     self.ledger.accounts.push(Account { id, name, kind, opening_balance: 0.0, opening_date: today(), closed: false });
                     fresh.push((id, b.account_id.clone()));
                     id

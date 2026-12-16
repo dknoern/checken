@@ -189,6 +189,8 @@ struct App {
     pending_dedupe: Option<Vec<u64>>,
     /// An account waiting for the person to confirm Delete….
     pending_delete_account: Option<u32>,
+    /// The Merge Into… window: (the account to merge away, the one picked to keep).
+    pending_merge: Option<(u32, Option<u32>)>,
     /// Bank connections through Plaid: background work and its windows.
     plaid: plaid_ui::PlaidUi,
     /// A Plaid action to start on the first frame (CHECKEN_PLAID, for checks).
@@ -363,6 +365,7 @@ impl App {
             import_notice: None,
             pending_dedupe: None,
             pending_delete_account: None,
+            pending_merge: None,
             plaid: Default::default(),
             plaid_autostart: std::env::var("CHECKEN_PLAID").ok(),
             plaid_wait: 0,
@@ -396,6 +399,20 @@ impl App {
         // CHECKEN_DELETE_ACCOUNT=<name> opens the Delete… confirmation for that account at start.
         if let Ok(name) = std::env::var("CHECKEN_DELETE_ACCOUNT") {
             app.pending_delete_account = app.ledger.accounts.iter().find(|a| a.name == name).map(|a| a.id);
+        }
+        // CHECKEN_MERGE=<from name>[><into name>] opens Merge Into… for that account (with the
+        // other picked); CHECKEN_MERGE_NOW=1 then merges at once (for checks).
+        if let Ok(v) = std::env::var("CHECKEN_MERGE") {
+            let id = |n: &str| app.ledger.accounts.iter().find(|a| a.name == n.trim()).map(|a| a.id);
+            let (from, into) = v.split_once('>').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
+            if let Some(f) = id(from) {
+                let into = into.and_then(id);
+                if let (Some(i), Ok("1")) = (into, std::env::var("CHECKEN_MERGE_NOW").as_deref()) {
+                    app.merge_account(f, i);
+                } else {
+                    app.pending_merge = Some((f, into));
+                }
+            }
         }
         // CHECKEN_CATEGORY=<name> selects that category on the Categories screen;
         // CHECKEN_CATEGORY_DIALOG=edit|new|sub opens its window (for checks).
@@ -1091,6 +1108,7 @@ enum AcctAct {
     Edit(u32),
     Bank(BankAct),
     Hide(u32),
+    Merge(u32),
     Delete(u32),
 }
 
@@ -1129,6 +1147,10 @@ fn account_menu(ui: &mut egui::Ui, id: u32, linked: Option<&str>, act: &mut Opti
         *act = Some(AcctAct::Hide(id));
         ui.close();
     }
+    if ui.button("Merge Into…").on_hover_text("Move all its transactions into another account, then remove this one").clicked() {
+        *act = Some(AcctAct::Merge(id));
+        ui.close();
+    }
     ui.separator();
     if ui.button("Delete…").on_hover_text("Delete the account and its transactions").clicked() {
         *act = Some(AcctAct::Delete(id));
@@ -1142,6 +1164,7 @@ impl App {
         match act {
             AcctAct::Edit(id) => self.open_account_form(Some(id)),
             AcctAct::Delete(id) => self.pending_delete_account = Some(id),
+            AcctAct::Merge(id) => self.pending_merge = Some((id, None)),
             AcctAct::Hide(id) => {
                 if let Some(a) = self.ledger.accounts.iter_mut().find(|a| a.id == id) {
                     a.closed = !a.closed;
@@ -1348,6 +1371,7 @@ impl eframe::App for App {
         self.import_notice_dialog(&ctx);
         self.dedupe_dialog(&ctx);
         self.delete_account_dialog(&ctx);
+        self.merge_account_dialog(&ctx);
 
         if self.dirty {
             self.dirty = false;
@@ -1480,6 +1504,10 @@ pub fn run() -> eframe::Result {
                     app.open_account_form(id);
                 }
                 _ => {}
+            }
+            // CHECKEN_ACCOUNT_NAME=<name> types that name into it (for checks).
+            if let (Ok(n), Some(f)) = (std::env::var("CHECKEN_ACCOUNT_NAME"), app.account_form.as_mut()) {
+                f.type_name(&n);
             }
             // POCKET_LEDGER_REPORT=open|new|standard shows a report screen state (for screenshots).
             match std::env::var("POCKET_LEDGER_REPORT").as_deref() {

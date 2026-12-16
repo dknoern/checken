@@ -46,6 +46,11 @@ pub struct AccountForm {
 
 impl AccountForm {
     /// Moves to the details step for one of the kinds on the first step.
+    /// For checks: the name as if typed.
+    pub fn type_name(&mut self, name: &str) {
+        self.name = name.to_string();
+    }
+
     pub fn pick(&mut self, choice: usize) {
         let (group, _, _, kind) = CHOICES[choice];
         self.group = group;
@@ -393,6 +398,14 @@ impl App {
             }
             *finish |= name.lost_focus() && enter;
             ui.end_row();
+            // Names must differ: say so as soon as one is taken.
+            if !f.name.trim().is_empty()
+                && let Some(other) = self.ledger.account_named(&f.name, f.editing)
+            {
+                ui.label("");
+                ui.label(RichText::new(format!("You already have an account called “{}”.", other.name)).color(RED).size(13.0));
+                ui.end_row();
+            }
 
             form_label(ui, "Account Type:");
             let was_owed = is_owed(f.kind);
@@ -447,10 +460,18 @@ impl App {
     }
 
     fn save_account_form(&mut self, f: &mut AccountForm, close: &mut bool) {
+        // No name: the kind's ("Checking", or "Checking 2" if that's taken).
         let name = match f.name.trim() {
-            "" => f.kind.label().to_string(),
+            "" => self.ledger.unique_account_name(f.kind.label(), f.editing),
             n => n.to_string(),
         };
+        if let Some(other) = self.ledger.account_named(&name, f.editing) {
+            f.error = Some(format!(
+                "You already have an account called “{}”. Choose another name, or if they're the same account, use Merge Into… on its right-click menu.",
+                other.name
+            ));
+            return;
+        }
         let Some(entered) = parse_money(&f.balance) else {
             f.error = Some("The balance should be a number, like 1250.00.".into());
             return;
@@ -579,6 +600,149 @@ impl App {
         }
         if !close {
             self.pending_delete_account = Some(id);
+        }
+    }
+
+    /// Merges account `from` into `into` (see Ledger::merge_accounts) after
+    /// keeping a safety copy; a bank connection moves along when `into` has
+    /// none, and opens `into`'s register.
+    pub(super) fn merge_account(&mut self, from: u32, into: u32) {
+        let (name, target) = (self.ledger.account_name(from), self.ledger.account_name(into));
+        if self.shot.is_none() {
+            let stamp = chrono::Local::now().format("%Y-%m-%d %H%M%S");
+            let safety = data_path().with_file_name(format!("ledger before merging accounts {stamp}.json"));
+            if let Err(e) = self.ledger.save_safety_to(&safety) {
+                self.status = format!("Didn't merge {name}: couldn't keep a safety copy first ({e}).");
+                return;
+            }
+        }
+        let (moved, removed) = self.ledger.merge_accounts(from, into);
+        if let Some(link) = self.ledger.plaid.links.remove(&from) {
+            if self.ledger.plaid.links.contains_key(&into) {
+                self.plaid_forget_if_unused(&link.item_id);
+            } else {
+                self.ledger.plaid.links.insert(into, link);
+            }
+        }
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        self.status = format!(
+            "Merged {name} into {target}: {} moved{}.",
+            plural(moved, "transaction", "transactions"),
+            if removed > 0 { format!(", {} between them removed", plural(removed, "transfer", "transfers")) } else { String::new() }
+        );
+        self.dirty = true;
+        self.selected = None;
+        self.form = None;
+        self.multi.clear();
+        self.open_register(Some(into));
+    }
+
+    /// The Merge Into… window: pick the account to keep, see what will
+    /// happen, then Merge.
+    pub(super) fn merge_account_dialog(&mut self, ctx: &egui::Context) {
+        let Some((from, mut into)) = self.pending_merge.take() else { return };
+        let Some(acct) = self.ledger.account(from).cloned() else { return };
+        // The other accounts, in sidebar order (open ones first).
+        let mut others: Vec<&Account> = self.ledger.accounts.iter().filter(|a| a.id != from).collect();
+        let order = |a: &Account| {
+            (
+                a.closed,
+                LIST_GROUPS.iter().position(|g| *g == a.kind.list_group()).unwrap_or(9),
+                AccountKind::LIST_ORDER.iter().position(|k| *k == a.kind).unwrap_or(9),
+                a.name.to_lowercase(),
+            )
+        };
+        others.sort_by_key(|a| order(a));
+        let others: Vec<(u32, String)> = others.iter().map(|a| (a.id, format!("{}  ({}{})", a.name, a.kind.label(), if a.closed { ", hidden" } else { "" }))).collect();
+        let picked_label = into.and_then(|i| others.iter().find(|o| o.0 == i)).map(|o| o.1.clone());
+        let (moved, removed) = into.map_or((0, 0), |i| self.ledger.merge_preview(from, i));
+        let own = self.ledger.transactions.iter().filter(|t| t.account == from).count();
+        let linked = self.ledger.plaid.links.contains_key(&from);
+        let (mut close, mut confirm) = (false, false);
+        let width = 540.0;
+        egui::Modal::new(egui::Id::unique("merge_account_dialog")).frame(super::plaid_ui::dialog_frame()).show(ctx, |ui| {
+            ui.set_width(width);
+            egui::Frame::new().inner_margin(Margin { left: 26, right: 26, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_width(width - 52.0);
+                ui.label(RichText::new(format!("Merge “{}” Into…", acct.name)).size(22.0).color(NAVY));
+                ui.add_space(10.0);
+                ui.label(format!(
+                    "Moves all {} of {} into the account you pick, then removes {}. Use it when one account was imported twice under two names.",
+                    if own == 1 { "1 transaction".to_string() } else { format!("{own} transactions") },
+                    acct.name,
+                    acct.name
+                ));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.label("Keep:");
+                    egui::ComboBox::from_id_salt("merge_into")
+                        .width(360.0)
+                        .height(400.0)
+                        .selected_text(picked_label.clone().unwrap_or_else(|| "Choose an account…".into()))
+                        .show_ui(ui, |ui| {
+                            for (id, label) in &others {
+                                if ui.selectable_label(into == Some(*id), label).clicked() {
+                                    into = Some(*id);
+                                }
+                            }
+                        });
+                });
+                if let Some(target) = into.map(|i| self.ledger.account_name(i)) {
+                    ui.add_space(10.0);
+                    let mut lines = vec![format!(
+                        "{} into {target}. Its opening balance ({}) is added to {target}'s, so the total stays the same.",
+                        if moved == 1 { "1 transaction moves".to_string() } else { format!("{moved} transactions move") },
+                        money(acct.opening_balance)
+                    )];
+                    if removed > 0 {
+                        lines.push(format!(
+                            "{} between {} and {target} {} removed: in one account they'd move nothing.",
+                            if removed == 1 { "1 transfer".to_string() } else { format!("{removed} transfers") },
+                            acct.name,
+                            if removed == 1 { "is" } else { "are" }
+                        ));
+                    }
+                    if linked {
+                        lines.push(if self.ledger.plaid.links.contains_key(&into.unwrap_or(0)) {
+                            format!("{} stops updating from the bank; {target} keeps its own connection.", acct.name)
+                        } else {
+                            format!("Its bank connection moves to {target}.")
+                        });
+                    }
+                    for l in lines {
+                        ui.label(RichText::new(l).color(Color32::from_gray(50)));
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Your current data is kept as a safety copy first.").color(MUTED));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let b = egui::Button::new(RichText::new("Merge").size(15.0).color(Color32::WHITE))
+                        .fill(ACCENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(110.0, 30.0))
+                        .corner_radius(6.0);
+                    if ui.add_enabled(into.is_some(), b).on_disabled_hover_text("Choose the account to keep").clicked() {
+                        confirm = true;
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Cancel").size(15.0)).min_size(egui::vec2(90.0, 30.0)).corner_radius(6.0)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if confirm && !close
+            && let Some(i) = into
+        {
+            self.merge_account(from, i);
+            return;
+        }
+        if !close {
+            self.pending_merge = Some((from, into));
         }
     }
 }

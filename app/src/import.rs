@@ -700,12 +700,7 @@ pub fn apply(ledger: &mut Ledger, parsed: &Parsed, targets: &BTreeMap<String, Ta
             continue;
         }
         let id = ledger.next_account_id();
-        let mut unique = name.clone();
-        let mut n = 2;
-        while ledger.accounts.iter().any(|a| a.name.eq_ignore_ascii_case(&unique)) {
-            unique = format!("{name} {n}");
-            n += 1;
-        }
+        let unique = ledger.unique_account_name(name, None);
         ledger.accounts.push(Account { id, name: unique, kind: *kind, opening_balance: opening, opening_date: open_date, closed: false });
         made.insert(name.clone(), id);
         out.accounts_made += 1;
