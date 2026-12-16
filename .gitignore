@@ -8,6 +8,7 @@ usage.json
 # Copies iCloud Drive makes of those ("feed 2.json") when two versions collide
 feed *.json
 usage *.json
+feed.json 2.json
 craft.json
 checks/
 inbox/
@@ -28,4 +29,5 @@ reference/
 
 # OneDrive weird files
 ._*
-
+feed.json
+2.json

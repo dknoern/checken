@@ -832,3 +832,46 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   - The password can come from CHECKEN_PASSWORD. CHECKEN_DATA_DIR and CHECKEN_KEYCHAIN_SERVICE
     point at another data folder and Keychain entry for testing.
   - Check hook: CHECKEN_BACKUP_DIALOG=1 opens the Save a Backup window.
+
+## Transfer flow (transactions screen › Transfers tab)
+
+Not in Quicken; the person's design. A Sankey diagram of money moved between accounts over the
+register's date choice, for the accounts in view (All Accounts, a sidebar heading or kind, or
+one account: a flow shows when either end is in view). Code: src/flows.rs (tests),
+src/app/transfer_flow.rs. (It was briefly a chart-only "Money Flow" report; the person moved it
+back here and Reports no longer has it.)
+- The chart sits in a pane above the list. A bar under it (grip in the middle, vertical-resize
+  cursor) drags the pane taller or shorter: at least 140 px, and the list keeps at least 150 px.
+  Standard height 380 px; double-clicking the bar returns to it. The height lasts while the app
+  is open. The chart scales to fill the pane: node heights shrink to fit, and the room kept per
+  label shrinks with it (18 px down to 8 px).
+- Linked transfer (transfer set): money leaves the account its amount is negative in.
+- Lines with only a transfer category (Transfer, Transfer:*, Credit Card Payment, [Account]),
+  no splits: an outflow pairs with an inflow of the same amount in another account, the same
+  day first, then within 3 days (the closest date; oldest outflows first) — as the importer
+  pairs them. Unpaired lines have "Unmatched" as their other end; they're counted in a note and
+  charted only when "Show unmatched" is ticked.
+- Each (from, to) pair sums its amounts; a paired transfer counts once.
+- Layout: senders left, receivers right, each in sidebar order (heading, kind, name); node
+  height ∝ total sent/received, 8 px gaps, one scale for both sides; bands stacked in the other
+  side's order, drawn as cubic ribbons.
+- Colors by account kind; bands into a Credit Card account are card payments (pink-red) and
+  their total is shown separately.
+- Hover a band: its total and count. Click a transfer band: the list below shows only its
+  transactions, and the band stays highlighted ("Listing transfers A → B only"; click it again,
+  Show All Transfers or Clear Filters to undo). Click an income band: source → Gross Income
+  opens the Transactions tab filtered to that category ("Other income" opens the Income tab);
+  Gross Income → account opens that account's register on its Income tab. Dates are kept.
+  Either way, "‹ Back to Transfers" sits above the title and returns to the Transfers tab with
+  the accounts and dates it had (and no category filter); going anywhere else drops the link.
+  Check hook: CHECKEN_FLOW_CLICK=category|other|account.
+- "Show where the money came from" (on by default) adds two columns before the accounts:
+  income sources → Gross Income → the accounts the income was paid into → transfer receivers.
+  Sources are income categories (leaf name, e.g. Income:Salary → "Salary"; full name if two
+  leaves clash), the 8 largest, the rest as "Other income". Income = non-transfer transactions
+  in view and in the dates, each split part by its category, netted per category and account
+  (refunds come off; nothing-or-less is left out). A node's size is the larger of what comes in
+  and what goes out; one scale for all columns, shrunk so small nodes keep 18 px for a label.
+  Income bands are green and only tell on hover; transfer bands stay clickable.
+- Sample data: Income:Salary (payroll on the 1st and 15th), Income:Interest (savings, 28th),
+  Income:Dividends (Retirement Fund, 26th), one Income:Other Income sale.

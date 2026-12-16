@@ -10,8 +10,7 @@ impl ReportKind {
         match self {
             ReportKind::Transaction => "Every transaction, grouped and totalled.",
             ReportKind::Summary => "Totals by category or payee, over time or by account.",
-            ReportKind::Comparison => "Totals for two periods side by side.",
-        }
+            ReportKind::Comparison => "Totals for two periods side by side.",        }
     }
 }
 
@@ -394,8 +393,7 @@ impl App {
         let t = match kind {
             ReportKind::Transaction => self.transaction_report(opts, from, to),
             ReportKind::Summary => self.summary_report(opts, from, to, folds),
-            ReportKind::Comparison => self.comparison_report(opts, from, to, folds),
-        };
+            ReportKind::Comparison => self.comparison_report(opts, from, to, folds),        };
         match self.report_sort {
             Some((key, col, desc)) if Some(key) == self.report_open && kind == self.report && col < t.header.len() && t.sortable => t.sorted(col, desc),
             _ => t,

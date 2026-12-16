@@ -41,8 +41,7 @@ pub(super) fn builtin() -> Vec<(&'static str, ReportKind, Period, ReportOpts)> {
         ("Transactions by Category", ReportKind::Transaction, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::None)),
         ("Payee Summary by Month", ReportKind::Summary, Period::YearToDate, opts(ReportRow::Payee, ReportColumn::Time, Interval::Month)),
         ("Category Summary by Month", ReportKind::Summary, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::Month)),
-        ("Cash Flow Comparison", ReportKind::Comparison, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::None)),
-    ]);
+        ("Cash Flow Comparison", ReportKind::Comparison, Period::YearToDate, opts(ReportRow::Category, ReportColumn::Time, Interval::None)),    ]);
     v
 }
 
@@ -248,8 +247,7 @@ impl App {
         page_title(ui, self.report_folder.title(), "", None);
         ui.add_space(8.0);
         let sel = self.report_sel.filter(|k| self.report_entry(*k).is_some());
-        let saved_sel = matches!(sel, Some(ReportKey::Saved(_)));
-        band(ui, |ui| {
+        let saved_sel = matches!(sel, Some(ReportKey::Saved(_)));        band(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 if tool_text_button(ui, Icon::New, "New", true, false).on_hover_text("Make a new report").clicked() {

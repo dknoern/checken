@@ -361,10 +361,12 @@ impl App {
         self.reg_tab = if other { register::RegTab::Spending } else { register::RegTab::Transactions };
         self.cat_filter = category.filter(|_| !other);
         self.search = payee.unwrap_or_default();
+        self.flow_pick = None;
         self.back_home = Some(None);
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_flow = None;
     }
 
     /// Opens a transaction picked on the dashboard in its account's register,
@@ -390,6 +392,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_flow = None;
     }
 
     /// The "Back to Home" link: the dashboard again, the transaction that was

@@ -16,11 +16,14 @@ pub struct CatDialog {
     kind: CatKind,
     error: Option<String>,
     focus: bool,
+    /// Opened from the + in the transaction being edited: the new category
+    /// becomes that transaction's.
+    for_entry: bool,
 }
 
 impl CatDialog {
     fn new_under(parent: Option<String>, kind: CatKind) -> CatDialog {
-        CatDialog { editing: None, name: String::new(), parent, kind, error: None, focus: true }
+        CatDialog { editing: None, name: String::new(), parent, kind, error: None, focus: true, for_entry: false }
     }
 }
 
@@ -177,6 +180,7 @@ impl App {
                         kind: c.kind,
                         error: None,
                         focus: true,
+                        for_entry: false,
                     });
                 }
             }
@@ -208,7 +212,7 @@ impl App {
             ("edit", Some(n)) => {
                 let kind = self.ledger.category_kind(&n).unwrap_or(CatKind::Expense);
                 self.cat_dialog =
-                    Some(CatDialog { editing: Some(n.clone()), name: cat_leaf(&n).to_string(), parent: cat_parent(&n).map(str::to_string), kind, error: None, focus: true });
+                    Some(CatDialog { editing: Some(n.clone()), name: cat_leaf(&n).to_string(), parent: cat_parent(&n).map(str::to_string), kind, error: None, focus: true, for_entry: false });
             }
             ("sub", Some(n)) => {
                 let kind = self.ledger.category_kind(&n).unwrap_or(CatKind::Expense);
@@ -216,6 +220,49 @@ impl App {
             }
             _ => self.cat_dialog = Some(CatDialog::new_under(None, CatKind::Expense)),
         }
+    }
+
+    /// The + beside the editing row's split button: a new category (or, with
+    /// "Subcategory of", a subcategory) that the transaction then gets.
+    pub(super) fn new_category_for_entry(&mut self, kind: CatKind) {
+        let mut d = CatDialog::new_under(None, kind);
+        d.for_entry = true;
+        self.cat_dialog = Some(d);
+    }
+
+    /// For checks: types `name` ("Parent:Leaf" for a subcategory) in the
+    /// window opened by the +, and adds it as Add does.
+    pub(super) fn add_category_for_entry_check(&mut self, name: &str) {
+        let Some(mut d) = self.cat_dialog.take() else { return };
+        let (parent, leaf) = match name.rsplit_once(':') {
+            Some((p, l)) => (Some(p.to_string()), l.to_string()),
+            None => (None, name.to_string()),
+        };
+        if let Some(k) = parent.as_deref().and_then(|p| self.ledger.category_kind(p)) {
+            d.kind = k;
+        }
+        d.parent = parent;
+        d.name = leaf;
+        if self.save_category(&mut d) {
+            self.give_entry_new_category();
+        } else {
+            self.cat_dialog = Some(d);
+        }
+    }
+
+    /// The transaction being edited gets the category just added.
+    fn give_entry_new_category(&mut self) {
+        let (Some(name), Some(f)) = (self.cat_selected.clone(), self.form.as_mut()) else { return };
+        if f.take_category(&name) {
+            self.status = format!("Added the category {name}. Press Return or Save to keep it on this transaction.");
+        } else {
+            self.status = format!("Added the category {name}. Pick it on a split line.");
+        }
+    }
+
+    /// Whether the New / Edit Category window is open.
+    pub(super) fn category_dialog_open(&self) -> bool {
+        self.cat_dialog.is_some()
     }
 
     /// The New / Edit Category window.
@@ -315,6 +362,9 @@ impl App {
             return;
         }
         if save && self.save_category(&mut d) {
+            if d.for_entry {
+                self.give_entry_new_category();
+            }
             return;
         }
         self.cat_dialog = Some(d);

@@ -9,6 +9,13 @@ use std::sync::mpsc::Receiver;
 pub struct MenuBar {
     #[cfg(target_os = "macos")]
     _menu: muda::Menu,
+    /// File › Undelete Transaction (⌘Z): on only when there's something to put
+    /// back and no text box is being typed in, so a text box's ⌘Z still undoes
+    /// its typing (a disabled item lets the key through to the window).
+    #[cfg(target_os = "macos")]
+    undelete: muda::MenuItem,
+    #[cfg(target_os = "macos")]
+    undelete_on: bool,
     rx: Receiver<String>,
 }
 
@@ -99,13 +106,14 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
         ],
     )
     .ok()?;
+    // Starts off; handle_menu turns it on when there's something to undelete.
+    let undelete = MenuItem::with_id("undelete", "Undelete Transaction", false, key(cmd, Code::KeyZ));
     let file = Submenu::with_items(
         "File",
         true,
         &[
             &item("new_txn", "New Transaction", key(cmd, Code::KeyN)),
-            // ⌘Z is handled in the window (not here) so text boxes keep their own undo.
-            &item("undelete", "Undelete Transaction   ⌘Z", None),
+            &undelete,
             &item("new_account", "New Account…", key(cmd | Modifiers::SHIFT, Code::KeyA)),
             &item("new_report", "New Report…", key(cmd | Modifiers::ALT, Code::KeyR)),
             &PredefinedMenuItem::separator(),
@@ -173,7 +181,7 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
         let _ = tx.send(e.id.0.clone());
         wake.request_repaint();
     }));
-    Some(MenuBar { _menu: menu, rx })
+    Some(MenuBar { _menu: menu, undelete, undelete_on: false, rx })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -203,6 +211,16 @@ pub(super) fn backup_dir() -> PathBuf {
 impl App {
     /// Acts on menu bar clicks since the last frame.
     pub(super) fn handle_menu(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        {
+            let on = self.can_undelete() && !ctx.egui_wants_keyboard_input();
+            if let Some(bar) = self.menu_bar.as_mut()
+                && bar.undelete_on != on
+            {
+                bar.undelete.set_enabled(on);
+                bar.undelete_on = on;
+            }
+        }
         let Some(bar) = &self.menu_bar else { return };
         let ids: Vec<String> = bar.rx.try_iter().collect();
         for id in ids {

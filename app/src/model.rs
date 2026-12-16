@@ -1136,10 +1136,12 @@ impl Ledger {
             acct(5, "Retirement Fund", AccountKind::Investment, 41250.00),
             acct(6, "Car Loan", AccountKind::Loan, -9800.00),
         ];
-        let cats: [(&str, CatKind); 17] = [
-            ("Salary", CatKind::Income),
-            ("Interest", CatKind::Income),
-            ("Other Income", CatKind::Income),
+        let cats: [(&str, CatKind); 19] = [
+            ("Income", CatKind::Income),
+            ("Income:Salary", CatKind::Income),
+            ("Income:Interest", CatKind::Income),
+            ("Income:Dividends", CatKind::Income),
+            ("Income:Other Income", CatKind::Income),
             ("Rent", CatKind::Expense),
             ("Groceries", CatKind::Expense),
             ("Dining Out", CatKind::Expense),
@@ -1188,15 +1190,17 @@ impl Ledger {
         for k in 0..4 {
             let m = start + Months::new(k);
             add(&mut l, 1, day(m, 1), "Maple Street Apartments", "Rent", -1450.00, None);
-            add(&mut l, 1, day(m, 1), "Acme Corp Payroll", "Salary", 2185.40, None);
-            add(&mut l, 1, day(m, 15), "Acme Corp Payroll", "Salary", 2185.40, None);
+            add(&mut l, 1, day(m, 1), "Acme Corp Payroll", "Income:Salary", 2185.40, None);
+            add(&mut l, 1, day(m, 15), "Acme Corp Payroll", "Income:Salary", 2185.40, None);
             add(&mut l, 1, day(m, 4), "City Power & Light", "Utilities", -rnd(68.0, 112.0), None);
             add(&mut l, 1, day(m, 9), "Brightline Wireless", "Phone & Internet", -95.00, None);
             add(&mut l, 1, day(m, 12), "Lakeside Auto Finance", "", -325.00, Some(6));
             add(&mut l, 1, day(m, 16), "Transfer to savings", "", -400.00, Some(2));
             add(&mut l, 1, day(m, 20), "Rewards Card payment", "", -rnd(300.0, 400.0), Some(3));
             add(&mut l, 1, day(m, 22), "Harbor Insurance", "Insurance", -128.75, None);
-            add(&mut l, 2, day(m, 28), "Interest earned", "Interest", rnd(6.0, 9.5), None);
+            add(&mut l, 2, day(m, 28), "Interest earned", "Income:Interest", rnd(6.0, 9.5), None);
+            // Dividends paid into the retirement fund each month.
+            add(&mut l, 5, day(m, 26), "Index Fund Dividend", "Income:Dividends", rnd(95.0, 140.0), None);
             add(&mut l, 1, day(m, 6), "ATM withdrawal", "", -100.00, Some(4));
             for w in 0..4u32 {
                 add(&mut l, 1, day(m, 3 + w * 7), "Green Basket Market", "Groceries", -rnd(62.0, 148.0), None);
@@ -1214,12 +1218,14 @@ impl Ledger {
             add(&mut l, 1, day(m, 3), news, "Entertainment", -4.00, None);
             add(&mut l, 1, day(m, 14), "Neighborhood Pharmacy", "Health", -rnd(12.0, 45.0), None);
         }
-        // A yearly backup plan, and a partial refund from Streamly.
+        // A marketplace sale, a yearly backup plan, and a partial refund from Streamly.
+        add(&mut l, 1, day(start + Months::new(2), 10), "Marketplace sale", "Income:Other Income", 180.00, None);
         add(&mut l, 3, day(start + Months::new(1), 17), "CloudVault Backup", "Shopping", -99.00, None);
         add(&mut l, 3, day(start + Months::new(2), 27), "Streamly", "Entertainment", 5.00, None);
-        let plan: [(&str, f64); 15] = [
-            ("Salary", 4370.80),
-            ("Interest", 8.00),
+        let plan: [(&str, f64); 16] = [
+            ("Income:Salary", 4370.80),
+            ("Income:Interest", 8.00),
+            ("Income:Dividends", 115.00),
             ("Rent", 1450.00),
             ("Groceries", 450.00),
             ("Dining Out", 200.00),

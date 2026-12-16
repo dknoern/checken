@@ -15,6 +15,7 @@ mod print;
 mod register;
 mod settings;
 mod subs;
+mod transfer_flow;
 mod reports;
 mod qreports;
 mod updates;
@@ -137,6 +138,9 @@ struct App {
     /// With back_home: a category's transactions opened from the Budgets page
     /// (its month, and whether Budgets itself had "Back to Home"), to go back to.
     back_budget: Option<(NaiveDate, bool)>,
+    /// Opened from an income band in the Transfers tab's chart: the register
+    /// it was in (account, heading, dates), for "Back to Transfers".
+    back_flow: Option<(Option<u32>, Option<Scope>, register::DateFilter)>,
     /// The Transactions tab showing one subscription's transactions only:
     /// (the service's name, its transaction ids). Clear Filters, its ✕ or
     /// another register lets it go.
@@ -161,6 +165,14 @@ struct App {
     /// (each transaction with its place in the list). Kept until the next
     /// deletion or until Checken quits.
     last_deleted: Vec<(usize, Transaction)>,
+    /// The Transfers tab: the band clicked (its transactions are listed).
+    flow_pick: Option<(crate::flows::End, crate::flows::End)>,
+    /// The Transfers tab: also chart transfers whose other account is unknown.
+    flow_unmatched: bool,
+    /// The Transfers tab: also chart income sources → Gross Income → accounts.
+    flow_income: bool,
+    /// The Transfers tab: the chart pane's height, as dragged.
+    flow_pane_h: f32,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -263,6 +275,7 @@ impl App {
             reg_tab: match env.as_str() {
                 "spending" => register::RegTab::Spending,
                 "subscriptions" => register::RegTab::Subscriptions,
+                "transfers" => register::RegTab::Transfers,
                 _ => register::RegTab::Transactions,
             },
             subs: subs::SubsState::from_env(),
@@ -320,6 +333,7 @@ impl App {
             back_report: None,
             back_subs: None,
             back_budget: None,
+            back_flow: None,
             svc_filter: None,
             multi: BTreeSet::new(),
             ledger_gen: 0,
@@ -329,6 +343,11 @@ impl App {
             multi_edit: None,
             pending_delete_txns: None,
             last_deleted: Vec::new(),
+            flow_pick: None,
+            flow_unmatched: false,
+            flow_income: true,
+            // CHECKEN_FLOW_PANE=<px> starts the chart pane at that height (for checks).
+            flow_pane_h: std::env::var("CHECKEN_FLOW_PANE").ok().and_then(|v| v.parse().ok()).unwrap_or(transfer_flow::FLOW_PANE_DEFAULT),
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -462,6 +481,16 @@ impl App {
                 }
             }
         }
+        // CHECKEN_FLOW_CLICK=category|other|account clicks an income band in the
+        // Transfers chart (Salary, Other income, into account 1), for checks.
+        if let Ok(v) = std::env::var("CHECKEN_FLOW_CLICK") {
+            let nav = match v.as_str() {
+                "account" => transfer_flow::FlowNav::Account(1),
+                "other" => transfer_flow::FlowNav::OtherIncome,
+                _ => transfer_flow::FlowNav::Category("Income:Salary".into()),
+            };
+            app.flow_nav(nav);
+        }
         // CHECKEN_DEDUPE=1 opens the Remove Duplicate Imports check at start.
         if std::env::var("CHECKEN_DEDUPE").as_deref() == Ok("1") {
             app.find_import_duplicates();
@@ -478,6 +507,7 @@ impl App {
             self.back_report = None;
             self.back_subs = None;
             self.back_budget = None;
+            self.back_flow = None;
             self.svc_filter = None;
             self.multi.clear();
         }
@@ -490,6 +520,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_flow = None;
         if self.acct_filter != account || self.scope.is_some() {
             self.acct_filter = account;
             self.scope = None;
@@ -510,6 +541,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_flow = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
             self.acct_filter = None;
             self.scope = Some(scope);
@@ -1401,6 +1433,14 @@ pub fn run() -> eframe::Result {
                         // (empty: opens the whole list).
                         if let Ok(typed) = std::env::var("CHECKEN_CAT_TYPE") {
                             app.type_category(&typed);
+                        }
+                        // CHECKEN_ENTRY_NEW_CATEGORY=<name> clicks the + beside the split button;
+                        // with a name ("Parent:Leaf" for a subcategory), also adds it (for checks).
+                        if let Ok(name) = std::env::var("CHECKEN_ENTRY_NEW_CATEGORY") {
+                            app.new_category_for_entry(CatKind::Expense);
+                            if !name.is_empty() {
+                                app.add_category_for_entry_check(&name);
+                            }
                         }
                     }
                 }

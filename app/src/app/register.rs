@@ -12,6 +12,8 @@ pub enum RegTab {
     Income,
     /// Recurring subscriptions by service for a year (see subs.rs).
     Subscriptions,
+    /// Money moved between accounts, as a flow chart (see transfer_flow.rs).
+    Transfers,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -259,6 +261,7 @@ pub struct RowsKey {
     status: StatusFilter,
     search: String,
     sort: Vec<(SortCol, bool)>,
+    flow: Option<(crate::flows::End, crate::flows::End)>,
     svc: Option<(String, usize, Option<u64>)>,
     use_cat: bool,
     day: NaiveDate,
@@ -358,6 +361,7 @@ impl App {
             || !self.search.trim().is_empty()
             || (self.acct_filter.is_none() && self.scope.is_some())
             || self.svc_filter.is_some()
+            || (self.reg_tab == RegTab::Transfers && self.flow_pick.is_some())
     }
 
     /// Whether the open tab's Category pull-down lists this category: every
@@ -366,6 +370,7 @@ impl App {
     fn tab_offers(&self, name: &str) -> bool {
         match (self.reg_tab, self.ledger.category_kind(name)) {
             (RegTab::Transactions | RegTab::Subscriptions, _) | (_, None) => true,
+            (RegTab::Transfers, Some(_)) => is_transfer_category(name),
             (RegTab::Income, Some(k)) => k == CatKind::Income,
             (RegTab::Spending, Some(k)) => k != CatKind::Income,
         }
@@ -406,6 +411,7 @@ impl App {
             status: self.status_filter,
             search: self.search.clone(),
             sort: self.reg_sort.clone(),
+            flow: if self.reg_tab == RegTab::Transfers { self.flow_pick } else { None },
             svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
             use_cat: use_cat_filter,
             day: today(),
@@ -492,12 +498,18 @@ impl App {
     fn find_visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
         let needle = self.search.to_lowercase();
         let mut rows = self.all_rows();
+        // The Transfers tab lists transfers; a clicked band, only its own.
+        let flow_ids = if self.reg_tab == RegTab::Transfers { self.flow_pick_txns() } else { None };
         rows.retain(|r| {
             let t = &self.ledger.transactions[r.txn];
             let tab_ok = match self.reg_tab {
                 RegTab::Transactions | RegTab::Subscriptions => true,
                 RegTab::Spending => self.is_spending(t),
                 RegTab::Income => self.is_income(t),
+                RegTab::Transfers => {
+                    (t.transfer.is_some() || t.parts().iter().any(|(c, _)| is_transfer_category(c)))
+                        && flow_ids.as_ref().is_none_or(|ids| ids.contains(&t.id))
+                }
             };
             let cat_ok = !use_cat_filter
                 || self.cat_filter.as_ref().is_none_or(|c| {
@@ -592,7 +604,20 @@ impl App {
         };
         // Opened from Home (a transaction, category or payee): a way back, above the title.
         // Opened from a report (Show in Register, a Details line): back to that report.
-        if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
+        // Opened from an income band in the Transfers chart: back to the chart.
+        if let Some((acct, scope, dates)) = self.back_flow {
+            let back = ui.add(egui::Button::new(RichText::new("‹  Back to Transfers").size(14.0).color(ACCENT)).frame(false));
+            if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Transfers chart, as you left it").clicked() {
+                match scope {
+                    Some(s) => self.open_scope(s),
+                    None => self.open_register(acct),
+                }
+                self.date_filter = dates;
+                self.cat_filter = None;
+                self.reg_tab = RegTab::Transfers;
+            }
+            ui.add_space(-2.0);
+        } else if self.back_home == Some(self.acct_filter) && self.scope.is_none() {
             if let Some((acct, scope)) = self.back_subs {
                 let back = ui.add(egui::Button::new(RichText::new("‹  Back to Subscriptions").size(14.0).color(ACCENT)).frame(false));
                 if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Subscriptions tab, as you left it").clicked() {
@@ -632,7 +657,13 @@ impl App {
         let mut clear = false;
         band(ui, |ui| {
             ui.horizontal(|ui| {
-                for (tab, label) in [(RegTab::Transactions, "Transactions"), (RegTab::Spending, "Spending"), (RegTab::Income, "Income"), (RegTab::Subscriptions, "Subscriptions")] {
+                for (tab, label) in [
+                    (RegTab::Transactions, "Transactions"),
+                    (RegTab::Spending, "Spending"),
+                    (RegTab::Income, "Income"),
+                    (RegTab::Transfers, "Transfers"),
+                    (RegTab::Subscriptions, "Subscriptions"),
+                ] {
                     if tab_pill(ui, label, self.reg_tab == tab).clicked() && self.reg_tab != tab {
                         self.reg_tab = tab;
                         // Keep the chosen category when the new tab still offers it.
@@ -755,6 +786,7 @@ impl App {
             self.search.clear();
             self.cat_filter = None;
             self.svc_filter = None;
+            self.flow_pick = None;
             // A group of accounts ("All Banking Accounts") goes back to All Accounts;
             // a single account's register stays that account's.
             if self.acct_filter.is_none() {
@@ -766,7 +798,9 @@ impl App {
             self.subscriptions_tab(ui);
             return;
         }
-        if self.reg_tab != RegTab::Transactions {
+        if self.reg_tab == RegTab::Transfers {
+            self.transfers_pane(ui);
+        } else if self.reg_tab != RegTab::Transactions {
             self.category_chart(ui);
         }
         // The headings sit right under the filter bar, as in Quicken.
@@ -1287,7 +1321,8 @@ impl App {
                     resp.context_menu(|ui| row_menu_items(ui, n, &mut menu_act));
                 });
             });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // (Escape in the New Category window closes only that window.)
+        if !self.category_dialog_open() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             out.cancel = true;
             // With no line being edited, Escape lets a group of lines go.
             if form.is_none() && self.multi.len() > 1 {

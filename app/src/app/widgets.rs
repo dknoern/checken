@@ -242,6 +242,28 @@ fn draw_refresh(p: &egui::Painter, c: egui::Pos2, r: f32, angle: f32, col: Color
     }
 }
 
+/// A filled arrowhead (as on the refresh button) with its tip at `tip`,
+/// pointing along the unit vector `d`.
+fn filled_head(p: &egui::Painter, tip: egui::Pos2, d: egui::Vec2, len: f32, half: f32, col: Color32) {
+    let base = tip - d * len;
+    let across = egui::vec2(-d.y, d.x) * half;
+    p.add(egui::Shape::convex_polygon(vec![base + across, tip, base - across], col, Stroke::NONE));
+}
+
+/// An arc around `c` from angle `a0` to `a1` (either way round) ending in a
+/// filled head that follows the circle, as the refresh button's do.
+#[allow(clippy::too_many_arguments)]
+fn arc_arrow(p: &egui::Painter, c: egui::Pos2, r: f32, a0: f32, a1: f32, head_len: f32, head_half: f32, st: Stroke) {
+    let on = |a: f32, rad: f32| egui::pos2(c.x + a.cos() * rad, c.y + a.sin() * rad);
+    // The line stops where the head's base starts.
+    let end = a1 - (a1 - a0).signum() * head_len / r;
+    let n = 18;
+    let pts: Vec<egui::Pos2> = (0..=n).map(|i| on(a0 + (end - a0) * i as f32 / n as f32, r)).collect();
+    p.add(egui::Shape::line(pts, st));
+    let head = vec![on(end, r + head_half), on(a1, r), on(end, r - head_half)];
+    p.add(egui::Shape::convex_polygon(head, st.color, Stroke::NONE));
+}
+
 /// A borderless grey icon button, like the sidebar toggle.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), Sense::click());
@@ -324,25 +346,24 @@ fn draw_icon(p: &egui::Painter, icon: Icon, c: egui::Pos2, s: f32, col: Color32)
             p.line_segment([pt(-1.2, -0.4), pt(1.2, -0.4)], st);
         }
         Icon::Undo => {
-            // A curved arrow turning back to the left.
-            let n = 14;
-            let pts: Vec<egui::Pos2> = (0..=n)
-                .map(|k| {
-                    let a = std::f32::consts::PI * (1.0 + k as f32 / n as f32 * 1.25);
-                    pt(0.15 + a.cos() * 0.95 * -1.0, 0.35 + a.sin() * 0.85)
-                })
-                .collect();
-            p.add(egui::Shape::line(pts, st));
-            p.line_segment([pt(-0.8, 0.35), pt(-1.25, -0.15)], st);
-            p.line_segment([pt(-0.8, 0.35), pt(-0.2, 0.05)], st);
+            // A curved arrow from the lower right, over the top and back down
+            // on the left, with a filled head like the refresh button's.
+            use std::f32::consts::PI;
+            let r = 0.9 * s;
+            arc_arrow(p, pt(0.1, 0.25), r, 0.4 * PI, -PI + 0.1, r * 0.62, r * 0.38, st);
         }
         Icon::Split => {
-            // A fork: one stem dividing into two.
-            p.line_segment([pt(0.0, 1.2), pt(0.0, 0.1)], st);
-            p.line_segment([pt(0.0, 0.1), pt(-0.9, -0.9)], st);
-            p.line_segment([pt(0.0, 0.1), pt(0.9, -0.9)], st);
-            p.line_segment([pt(-1.2, -0.9), pt(-0.6, -0.9)], st);
-            p.line_segment([pt(0.6, -0.9), pt(1.2, -0.9)], st);
+            // A fork: one stem dividing into two, each ending in a filled
+            // head like the refresh button's.
+            let fork = pt(0.0, 0.15);
+            p.line_segment([pt(0.0, 1.2), fork], st);
+            for side in [-1.0, 1.0] {
+                let tip = pt(side * 1.05, -1.15);
+                let d = (tip - fork).normalized();
+                let (len, half) = (0.62 * s, 0.38 * s);
+                p.line_segment([fork, tip - d * len], st);
+                filled_head(p, tip, d, len, half, col);
+            }
         }
         Icon::Print => {
             // Paper feeding into a printer body.

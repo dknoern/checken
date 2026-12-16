@@ -36,8 +36,7 @@ impl ReportKind {
         match self {
             ReportKind::Transaction => "View transaction details by category, payee, account, or date.",
             ReportKind::Summary => "Summarize categories or payees over a specified interval of time, or by payees or accounts.",
-            ReportKind::Comparison => "Compare categories or payees for two different periods.",
-        }
+            ReportKind::Comparison => "Compare categories or payees for two different periods.",        }
     }
 
     /// The badge letter and colour: T blue, S green, C purple.
@@ -45,8 +44,7 @@ impl ReportKind {
         match self {
             ReportKind::Transaction => ("T", Color32::from_rgb(0x4a, 0x6c, 0xf0)),
             ReportKind::Summary => ("S", Color32::from_rgb(0x5a, 0xa8, 0x46)),
-            ReportKind::Comparison => ("C", Color32::from_rgb(0x8a, 0x52, 0xe6)),
-        }
+            ReportKind::Comparison => ("C", Color32::from_rgb(0x8a, 0x52, 0xe6)),        }
     }
 
     /// The rows each type offers.

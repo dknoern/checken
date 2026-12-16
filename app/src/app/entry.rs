@@ -70,6 +70,17 @@ pub enum CatList {
 }
 
 impl TxnForm {
+    /// Gives the transaction a category just added; false when it's split
+    /// (each split line has its own category).
+    pub(super) fn take_category(&mut self, name: &str) -> bool {
+        if !self.splits.is_empty() {
+            return false;
+        }
+        self.target = Target::Cat(name.to_string());
+        self.cat = CatField::default();
+        true
+    }
+
     /// The editing row's height, taller while the Splits panel is open.
     pub fn row_height(&self) -> f32 {
         if self.show_splits { EDIT_ROW_HEIGHT + splits_height(self.splits.len()) } else { EDIT_ROW_HEIGHT }
@@ -115,6 +126,9 @@ pub struct EditOutcome {
     pub cancel: bool,
     pub autofill: bool,
     pub split_error: Option<&'static str>,
+    /// The + beside the split button: the New Category window, whose new
+    /// category the transaction then gets.
+    pub add_category: bool,
 }
 
 impl App {
@@ -229,6 +243,10 @@ impl App {
     pub(super) fn finish_edit(&mut self, mut f: TxnForm, out: EditOutcome) {
         if let Some(e) = out.split_error {
             self.status = e.into();
+        }
+        if out.add_category {
+            let kind = if parse_money(&f.amount).is_some_and(|a| a > 0.0) { CatKind::Income } else { CatKind::Expense };
+            self.new_category_for_entry(kind);
         }
         if let Some((name, kind)) = out.new_category
             && !self.ledger.categories.iter().any(|c| c.name.eq_ignore_ascii_case(&name))
@@ -829,6 +847,7 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
     let mut toggle = false;
     let mut split_enter = false;
     let mut new_category: Option<(String, CatKind)> = None;
+    let mut add_category = false;
     let split = !f.splits.is_empty();
 
     // Each cell paints its own piece of the blue band and pale strip (over
@@ -884,13 +903,15 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
         let m = text_field(ui, strip_slot(cell), &mut f.memo, "Memo (optional)", false);
         enter_in(&m, ui);
     });
-    // Category with the split button beside it, and any error underneath.
+    // Category with the split and new-category buttons beside it, and any
+    // error underneath.
     row.col(|ui| {
         paint(ui, 4);
         let cell = ui.max_rect();
         let slot = band_slot(cell);
-        let pick = egui::Rect::from_min_max(slot.min, egui::pos2(slot.right() - 30.0, slot.bottom()));
-        let fork = egui::Rect::from_center_size(egui::pos2(slot.right() - 13.0, slot.center().y), egui::vec2(26.0, 26.0));
+        let pick = egui::Rect::from_min_max(slot.min, egui::pos2(slot.right() - 58.0, slot.bottom()));
+        let fork = egui::Rect::from_center_size(egui::pos2(slot.right() - 41.0, slot.center().y), egui::vec2(26.0, 26.0));
+        let plus = egui::Rect::from_center_size(egui::pos2(slot.right() - 13.0, slot.center().y), egui::vec2(26.0, 26.0));
         if split {
             if field_button(ui, pick, SPLIT_LABEL, false).on_hover_text("Show or hide the split lines").clicked() {
                 toggle = true;
@@ -908,6 +929,15 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
         draw_icon_public(ui.painter(), Icon::Split, fork.center(), 6.5, Color32::WHITE);
         if fr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Split across categories").clicked() {
             toggle = true;
+        }
+        let pr = ui.allocate_rect(plus, Sense::click());
+        if pr.hovered() {
+            ui.painter().rect_filled(plus, 4.0, Color32::from_white_alpha(40));
+        }
+        draw_icon_public(ui.painter(), Icon::New, plus.center(), 7.0, Color32::WHITE);
+        let tip = "New Category or Subcategory… (this transaction gets it)";
+        if pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            add_category = true;
         }
         if let Some(e) = &f.error {
             let s = strip_slot(cell);
@@ -973,6 +1003,7 @@ pub fn edit_row(ledger: &Ledger, f: &mut TxnForm, row: &mut TableRow<'_, '_>, al
     if new_category.is_some() {
         out.new_category = new_category;
     }
+    out.add_category |= add_category;
     out.save |= save || split_enter;
 }
 
