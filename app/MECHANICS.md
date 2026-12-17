@@ -706,7 +706,12 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   CHECKEN_HOME_SEARCH=<text>, CHECKEN_HOME_PERIOD=<30|90|year|12|all>.
 - Back to Home: a register opened by clicking a line on Home (Recent or Uncategorized) shows a blue
   "‹ Back to Home" link above its title. Opening it there also makes sure the line is visible (Dates
-  or Status widened if they'd hide it, search cleared, Transactions tab). The link returns to Home
+  or Status widened if they'd hide it, search cleared, Transactions tab) and scrolls the register so
+  the line sits in the middle of the list, once: the register otherwise keeps where it was last
+  scrolled, which left a picked line out of sight (a tester's "jumps to a random spot"; it worked
+  after a restart only because a new register starts at the top, where recent lines are). The same
+  happens for a line opened from Subscriptions and for one put back by Undelete. Check hook:
+  CHECKEN_HOME_PICK=<payee> with CHECKEN_HOME_PICK_OLDEST=1. The link returns to Home
   with that line highlighted in the register's selection blue and scrolled into view (a third of
   the way down the list); the period, search and sort are as you left them. The highlight stays
   until another line is opened from Home. The link goes away once the register shows anything else

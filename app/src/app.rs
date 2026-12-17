@@ -179,6 +179,9 @@ struct App {
     /// The Flow tab: chart the transfers between accounts instead of
     /// where the money went.
     flow_between: bool,
+    /// Scroll the register to the selected line the next time it's drawn (it
+    /// was picked on Home, Subscriptions or by Undelete), then let it be.
+    reg_reveal: bool,
     /// Help › Check for Updates: the check running and its window.
     updates: updates::Updates,
     pending_import: Option<importer::PendingImport>,
@@ -358,6 +361,7 @@ impl App {
             flow_income: true,
             // CHECKEN_FLOW_VIEW=between starts the chart on transfers between accounts (for checks).
             flow_between: std::env::var("CHECKEN_FLOW_VIEW").as_deref() == Ok("between"),
+            reg_reveal: false,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
             updates: updates::Updates::default(),
@@ -442,8 +446,15 @@ impl App {
         // CHECKEN_HOME_PICK=<payee> acts as if the newest line with that payee was
         // clicked on Home: the register with Back to Home, or with
         // POCKET_LEDGER_VIEW=home, Home on the way back (for checks).
+        // CHECKEN_HOME_PICK_OLDEST=1 picks the oldest such line instead (far down the register).
         if let Ok(payee) = std::env::var("CHECKEN_HOME_PICK") {
-            let pick = app.ledger.transactions.iter().filter(|t| t.payee == payee).max_by_key(|t| (t.date, t.id)).map(|t| (t.account, t.id));
+            let lines = app.ledger.transactions.iter().filter(|t| t.payee == payee);
+            let pick = if std::env::var("CHECKEN_HOME_PICK_OLDEST").as_deref() == Ok("1") {
+                lines.min_by_key(|t| (t.date, t.id))
+            } else {
+                lines.max_by_key(|t| (t.date, t.id))
+            }
+            .map(|t| (t.account, t.id));
             if let Some((account, id)) = pick {
                 let home = app.view == View::Home;
                 app.open_from_home(account, id);

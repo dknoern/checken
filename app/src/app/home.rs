@@ -388,6 +388,8 @@ impl App {
         self.reg_tab = register::RegTab::Transactions;
         self.selected = Some(id);
         self.selected_acct = Some(account);
+        // Scroll it into view: the register may still be scrolled elsewhere.
+        self.reg_reveal = true;
         self.home.picked = Some(id);
         self.back_home = Some(Some(account));
         self.back_report = None;

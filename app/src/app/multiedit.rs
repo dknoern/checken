@@ -355,6 +355,8 @@ impl App {
         self.multi.clear();
         if n == 1 {
             self.selected = ids.first().copied();
+            // Bring the restored line into view.
+            self.reg_reveal = true;
         } else {
             self.selected = None;
             self.multi.extend(ids.iter().copied());

@@ -1128,6 +1128,22 @@ impl App {
         if let Some(f) = form.as_mut() {
             f.scroll = false;
         }
+        // A line picked elsewhere (Home, Subscriptions, Undelete) is brought
+        // into view once; the register otherwise keeps where it was scrolled,
+        // which could leave the picked line out of sight.
+        let reveal = if std::mem::take(&mut self.reg_reveal) && scroll_to.is_none() {
+            let txns = &self.ledger.transactions;
+            self.selected
+                .and_then(|id| {
+                    rows.iter()
+                        .position(|r| txns[r.txn].id == id && Some(r.account) == self.selected_acct)
+                        .or_else(|| rows.iter().position(|r| txns[r.txn].id == id))
+                })
+                .map(|p| items.iter().position(|it| *it == Some(p)).unwrap_or(p))
+        } else {
+            None
+        };
+        let scroll_to = scroll_to.or(reveal);
         let clip = ui.clip_rect();
         let body_top = ui.cursor().top() + 26.0 + ui.spacing().item_spacing.y;
         let body_clip = egui::Rect::from_min_max(egui::pos2(clip.left(), body_top.max(clip.top())), clip.max);

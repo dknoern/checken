@@ -211,7 +211,7 @@ const TILE: f32 = 824.0;
 
 /// Turns a picture into a Dock-ready icon:
 /// 1. The plain background around the tile (white, light gray, a soft drop
-///    shadow, or already transparent) is cleared. It's found by spreading in
+///    shadow, near-black, or already transparent) is cleared. It's found by spreading in
 ///    from the picture's edges through pale, colourless pixels, so it stops at
 ///    the tile's colour and at the artwork's outlines: parts of the drawing
 ///    that hang over the tile (a head, claws) stay.
@@ -221,10 +221,16 @@ const TILE: f32 = 824.0;
 pub fn mac_icon(src: &image::RgbaImage) -> image::RgbaImage {
     let (w, h) = src.dimensions();
     let idx = |x: u32, y: u32| (y * w + x) as usize;
+    // A picture that already has a clear surround (a tile cut out with its
+    // corners clear) only loses what's clear: its white artwork may touch the
+    // tile's edge, and spreading in through pale pixels would eat it.
+    let clear = src.pixels().filter(|p| p.0[3] < 16).count();
+    let already_cut = clear * 100 >= (w * h) as usize;
     let is_bg = |p: &image::Rgba<u8>| {
         let [r, g, b, a] = p.0;
         let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-        a < 16 || (mn >= 140 && mx - mn <= 35)
+        // Clear, pale gray, or near-black (a picture made on black).
+        a < 16 || (!already_cut && ((mn >= 140 && mx - mn <= 35) || (mx <= 30 && mx - mn <= 14)))
     };
     // 1. Spread in from the edges.
     let mut removed = vec![false; (w * h) as usize];
@@ -400,5 +406,41 @@ mod tests {
         assert!(out.get_pixel(104, 512).0[3] > 200 && out.get_pixel(95, 512).0[3] < 30);
         // The overhanging art is kept above the tile.
         assert!(out.get_pixel(512, 80).0[3] > 200);
+    }
+
+    #[test]
+    fn a_cut_out_tile_keeps_white_art_touching_its_edge() {
+        // A teal tile with clear corners, and white art running off its bottom edge.
+        let mut img = image::RgbaImage::new(1024, 1024);
+        for y in 100..924 {
+            for x in 100..924 {
+                img.put_pixel(x, y, image::Rgba([60, 200, 190, 255]));
+            }
+        }
+        for y in 500..924 {
+            for x in 300..724 {
+                img.put_pixel(x, y, image::Rgba([235, 240, 242, 255]));
+            }
+        }
+        let out = super::mac_icon(&img);
+        assert_eq!(out.get_pixel(5, 5).0[3], 0, "corner stays clear");
+        assert_eq!(out.get_pixel(512, 900).0, [235, 240, 242, 255], "the white art is kept");
+        assert_eq!(out.get_pixel(150, 512).0, [60, 200, 190, 255]);
+    }
+
+    #[test]
+    fn black_surround_is_cleared_but_a_dark_tile_stays() {
+        // A dark slate tile from 170 to 850 on black, as the 2026 artwork is.
+        let mut img = image::RgbaImage::from_pixel(1024, 1024, image::Rgba([2, 3, 4, 255]));
+        for y in 170..850 {
+            for x in 170..850 {
+                img.put_pixel(x, y, image::Rgba([34, 50, 60, 255]));
+            }
+        }
+        let out = super::mac_icon(&img);
+        assert_eq!(out.get_pixel(5, 5).0[3], 0, "corner is clear");
+        assert_eq!(out.get_pixel(512, 512).0, [34, 50, 60, 255], "the tile keeps its colour");
+        // The tile is scaled onto the macOS grid (about 100..924).
+        assert!(out.get_pixel(104, 512).0[3] > 200 && out.get_pixel(95, 512).0[3] < 30);
     }
 }
