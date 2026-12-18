@@ -32,6 +32,8 @@
   you get close to (or over) the limit.
 - **Reports** — saved reports plus standard ones (Budget, Summary, Comparison, Net Worth), with
   charts, details, printing and export.
+- **Money Flow** — a Sankey chart of where your money came from and where it went: income into
+  spending categories and subcategories, savings and loan payments.
 - **Import** — Quicken CSV exports, Mint.com and Fidelity Full View CSV files, and bank or brokerage QFX/OFX downloads,
   with a preview and a duplicate check before anything is added.
 - **Bank connections (optional)** — download new transactions straight from your bank through
@@ -58,6 +60,18 @@
 - **Reports** opens a chart and a detail table for any date range; *Edit* changes what a report
   shows.
 - **Categories** adds, renames and nests categories, and shows how often each one is used.
+
+### Money Flow
+
+<p align="center">
+  <img src="app/docs/images/flow.png" alt="Flow tab: a Sankey chart of income flowing into spending categories, subcategories, savings and loan payments" width="820">
+</p>
+
+The **Flow** tab (on any register) shows where your money went as a Sankey chart: income sources
+such as your salary, dividends and interest flow into *Money In*, then out to each major spending
+category and on to its subcategories, with savings, loan payments and anything left unspent
+alongside. Pick any date range and set of accounts; click a band to see the transactions behind
+it. *Between Accounts* switches to the transfers from one account to another.
 
 ## Getting started
 

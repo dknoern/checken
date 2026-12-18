@@ -1313,6 +1313,12 @@ impl Ledger {
         add(&mut l, 1, day(start + Months::new(2), 10), "Marketplace sale", "Income:Other Income", 180.00, None);
         add(&mut l, 3, day(start + Months::new(1), 17), "CloudVault Backup", "Shopping:Software", -99.00, None);
         add(&mut l, 3, day(start + Months::new(2), 27), "Streamly", "Entertainment:Music & Streaming", 5.00, None);
+        // Transfers that chain on from savings, for the Flow chart's Between
+        // Accounts view: Checking → Savings → Retirement Fund and → Car Loan,
+        // and one that loops back (Retirement Fund → Checking).
+        add(&mut l, 2, day(start + Months::new(1), 18), "IRA contribution", "", -500.00, Some(5));
+        add(&mut l, 2, day(start + Months::new(2), 5), "Extra loan payment", "", -600.00, Some(6));
+        add(&mut l, 5, day(start + Months::new(2), 24), "Retirement withdrawal", "", -250.00, Some(1));
         let plan: [(&str, f64); 16] = [
             ("Income:Salary", 4370.80),
             ("Income:Interest", 8.00),

@@ -261,7 +261,7 @@ pub struct RowsKey {
     status: StatusFilter,
     search: String,
     sort: Vec<(SortCol, bool)>,
-    flow: Option<(crate::flows::End, crate::flows::End)>,
+    flow: Option<Vec<u64>>,
     flow_accts: Option<Vec<u32>>,
     svc: Option<(String, usize, Option<u64>)>,
     use_cat: bool,
@@ -365,7 +365,7 @@ impl App {
             || !self.search.trim().is_empty()
             || (self.acct_filter.is_none() && self.scope.is_some())
             || self.svc_filter.is_some()
-            || self.flow_pick.is_some()
+            || self.flow_ids.is_some()
             || self.flow_accts.is_some()
     }
 
@@ -416,7 +416,7 @@ impl App {
             status: self.status_filter,
             search: self.search.clone(),
             sort: self.reg_sort.clone(),
-            flow: self.flow_pick,
+            flow: self.flow_ids.as_ref().map(|(_, ids)| ids.iter().copied().collect()),
             flow_accts: self.flow_accts.as_ref().map(|(_, ids)| ids.clone()),
             svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
             use_cat: use_cat_filter,
@@ -504,8 +504,8 @@ impl App {
     fn find_visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
         let needle = self.search.to_lowercase();
         let mut rows = self.all_rows();
-        // A transfer band clicked in the Flow chart: only its transactions.
-        let flow_ids = self.flow_pick_txns();
+        // A band clicked in the Flow chart: exactly the transactions it counts.
+        let flow_ids = self.flow_ids.as_ref().map(|(_, ids)| ids);
         rows.retain(|r| {
             let t = &self.ledger.transactions[r.txn];
             let tab_ok = match self.reg_tab {
@@ -514,7 +514,7 @@ impl App {
                 RegTab::Income => self.is_income(t),
                 // (The Flow tab shows no list; these are its transfers.)
                 RegTab::Flow => t.transfer.is_some() || t.parts().iter().any(|(c, _)| is_transfer_category(c)),
-            } && flow_ids.as_ref().is_none_or(|ids| ids.contains(&t.id))
+            } && flow_ids.is_none_or(|ids| ids.contains(&t.id))
                 // Savings, Loan payments... clicked in the Flow chart: those accounts' lines.
                 && self.flow_accts.as_ref().is_none_or(|(_, ids)| ids.contains(&r.account));
             let cat_ok = !use_cat_filter
@@ -620,7 +620,7 @@ impl App {
                 }
                 self.date_filter = dates;
                 self.cat_filter = None;
-                self.flow_pick = None;
+                self.flow_ids = None;
                 self.reg_tab = RegTab::Flow;
             }
             ui.add_space(-2.0);
@@ -808,7 +808,7 @@ impl App {
             self.search.clear();
             self.cat_filter = None;
             self.svc_filter = None;
-            self.flow_pick = None;
+            self.flow_ids = None;
             self.flow_accts = None;
             // A group of accounts ("All Banking Accounts") goes back to All Accounts;
             // a single account's register stays that account's.
@@ -1165,8 +1165,13 @@ impl App {
         if all {
             table = table.column(Column::exact(160.0).clip(true));
         }
+        // A list opened from the Flow chart starts at its top, not wherever
+        // the register was last scrolled.
+        let to_top = std::mem::take(&mut self.reg_to_top);
         if let Some(i) = scroll_to {
             table = table.scroll_to_row(i, Some(Align::Center));
+        } else if to_top && !items.is_empty() {
+            table = table.scroll_to_row(0, Some(Align::TOP));
         }
         let mut names = vec!["", "DATE", "CHECK #", "PAYEE", "CATEGORY", "AMOUNT", "BALANCE"];
         if all {

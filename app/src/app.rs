@@ -169,9 +169,14 @@ struct App {
     /// chart: (its name, its accounts); the list shows only their lines until
     /// Show All, Clear Filters or another register.
     flow_accts: Option<(String, Vec<u32>)>,
-    /// A transfer band clicked in the Flow chart: the list shows only its
-    /// transactions until Show All, Clear Filters or Back to Flow.
-    flow_pick: Option<(crate::flows::End, crate::flows::End)>,
+    /// A band clicked in the Flow chart (transfers between two accounts, or a
+    /// group such as "Other income"): (what it is, the exact transactions it
+    /// counts); the list shows only those until Show All, Clear Filters or
+    /// Back to Flow.
+    flow_ids: Option<(String, BTreeSet<u64>)>,
+    /// Start the register list at the top the next time it's drawn (a band
+    /// was clicked in the Flow chart).
+    reg_to_top: bool,
     /// The Flow tab: also chart transfers whose other account is unknown.
     flow_unmatched: bool,
     /// The Flow tab: also chart income sources → Gross Income → accounts.
@@ -355,7 +360,8 @@ impl App {
             multi_edit: None,
             pending_delete_txns: None,
             last_deleted: Vec::new(),
-            flow_pick: None,
+            flow_ids: None,
+            reg_to_top: false,
             flow_accts: None,
             flow_unmatched: false,
             flow_income: true,
@@ -522,8 +528,8 @@ impl App {
         if let Ok(v) = std::env::var("CHECKEN_FLOW_CLICK") {
             let nav = match v.as_str() {
                 "account" => Some(transfer_flow::FlowNav::Account(1)),
-                "other" => Some(transfer_flow::FlowNav::OtherIncome),
-                "transfer" => app.shown_flows().0.first().map(|f| transfer_flow::FlowNav::Transfer(f.from, f.to)),
+                "other" => Some(transfer_flow::FlowNav::Categories("Other income".into(), vec!["Income:Other Income".into()])),
+                "transfer" => app.shown_flows().0.first().map(|f| transfer_flow::FlowNav::Txns(format!("transfers {} → {}", app.end_name(f.from), app.end_name(f.to)), f.txns.clone())),
                 // The sample's savings accounts (Rainy Day Savings, Retirement Fund).
                 "savings" => Some(transfer_flow::FlowNav::Accounts("Savings".into(), vec![2, 5])),
                 "loan" => Some(transfer_flow::FlowNav::Accounts("Loan payments".into(), vec![6])),

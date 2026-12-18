@@ -138,6 +138,94 @@ pub fn income_by_source(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_vi
     out
 }
 
+/// Nets the flows between each pair of ends into one, from the side that
+/// sent more (A→B $500 and B→A $100 become A→B $400), keeping both sides'
+/// transactions and counts; pairs that net to nothing are left out. The
+/// second value of each is what went back the other way. Largest first.
+pub fn net_flows(flows: &[Flow]) -> Vec<(Flow, f64)> {
+    let mut pairs: BTreeMap<(End, End), (f64, f64, usize, Vec<u64>)> = BTreeMap::new();
+    for f in flows {
+        let (key, forward) = if f.from <= f.to { ((f.from, f.to), true) } else { ((f.to, f.from), false) };
+        let e = pairs.entry(key).or_insert((0.0, 0.0, 0, Vec::new()));
+        if forward {
+            e.0 += f.amount;
+        } else {
+            e.1 += f.amount;
+        }
+        e.2 += f.count;
+        e.3.extend_from_slice(&f.txns);
+    }
+    let mut out: Vec<(Flow, f64)> = pairs
+        .into_iter()
+        .filter_map(|((a, b), (ab, ba, count, txns))| {
+            let net = ((ab - ba) * 100.0).round() / 100.0;
+            if net.abs() < 0.005 {
+                return None;
+            }
+            let (from, to, back) = if net > 0.0 { (a, b, ba) } else { (b, a, ab) };
+            Some((Flow { from, to, amount: net.abs(), count, txns }, (back * 100.0).round() / 100.0))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.amount.total_cmp(&a.0.amount));
+    out
+}
+
+/// Columns for drawing a chain of flows left to right: each end goes in the
+/// column after the furthest end that sends to it (A, B, C → D → E puts
+/// A, B, C in column 0, D in 1, E in 2), so money can be followed through an
+/// account. A flow that would close a loop (X→Y→Z→X) can't go left to right;
+/// it's reported in the second list (by index) and left out of the layering.
+/// Ends are visited in `order`, so the same data always gives the same picture.
+pub fn flow_columns<K: Ord>(flows: &[Flow], order: impl Fn(End) -> K) -> (BTreeMap<End, usize>, Vec<usize>) {
+    let mut ends: Vec<End> = flows.iter().flat_map(|f| [f.from, f.to]).collect();
+    ends.sort_by_key(|e| (order(*e), *e));
+    ends.dedup();
+    // Loops: a depth-first walk in that order; a flow to an end still on the
+    // walk's path closes a loop.
+    let mut state: BTreeMap<End, u8> = BTreeMap::new(); // 1 on the path, 2 done
+    let mut back: Vec<usize> = Vec::new();
+    fn walk(e: End, flows: &[Flow], state: &mut BTreeMap<End, u8>, back: &mut Vec<usize>, ends: &[End]) {
+        state.insert(e, 1);
+        let mut outs: Vec<usize> = (0..flows.len()).filter(|&i| flows[i].from == e).collect();
+        outs.sort_by_key(|&i| ends.iter().position(|x| *x == flows[i].to));
+        for i in outs {
+            match state.get(&flows[i].to) {
+                Some(1) => back.push(i),
+                Some(_) => {}
+                None => walk(flows[i].to, flows, state, back, ends),
+            }
+        }
+        state.insert(e, 2);
+    }
+    // Start from ends nothing flows into, then any left (inside a loop).
+    let has_in = |e: End| flows.iter().any(|f| f.to == e);
+    for e in ends.iter().filter(|e| !has_in(**e)).chain(ends.iter()) {
+        if !state.contains_key(e) {
+            walk(*e, flows, &mut state, &mut back, &ends);
+        }
+    }
+    back.sort_unstable();
+    // Longest path from a start, over the flows that don't loop back.
+    let mut col: BTreeMap<End, usize> = ends.iter().map(|e| (*e, 0)).collect();
+    for _ in 0..ends.len() {
+        let mut changed = false;
+        for (i, f) in flows.iter().enumerate() {
+            if back.binary_search(&i).is_ok() {
+                continue;
+            }
+            let want = col[&f.from] + 1;
+            if col[&f.to] < want {
+                col.insert(f.to, want);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (col, back)
+}
+
 /// Which part of the money-flow chart an account's money belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pot {
@@ -263,6 +351,38 @@ pub fn money_flow(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_view: im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flow(a: u32, b: u32, amount: f64, id: u64) -> Flow {
+        Flow { from: End::Account(a), to: End::Account(b), amount, count: 1, txns: vec![id] }
+    }
+
+    #[test]
+    fn pairs_net_to_one_flow() {
+        let net = net_flows(&[flow(1, 2, 500.0, 1), flow(2, 1, 100.0, 2), flow(3, 4, 50.0, 3), flow(4, 3, 50.0, 4)]);
+        assert_eq!(net.len(), 1, "a pair that nets to nothing is left out");
+        let (f, back) = &net[0];
+        assert_eq!((f.from, f.to, f.amount, f.count, *back), (End::Account(1), End::Account(2), 400.0, 2, 100.0));
+        assert_eq!(f.txns, vec![1, 2]);
+        // The other way round when more went back.
+        let net = net_flows(&[flow(1, 2, 100.0, 1), flow(2, 1, 300.0, 2)]);
+        assert_eq!((net[0].0.from, net[0].0.to, net[0].0.amount), (End::Account(2), End::Account(1), 200.0));
+    }
+
+    #[test]
+    fn chains_get_columns_and_loops_are_found() {
+        // A, B, C → D → P, Q, E, and A straight to E as well.
+        let (a, b, c, d, p, q, e) = (1, 2, 3, 4, 5, 6, 7);
+        let flows = vec![flow(a, d, 10.0, 1), flow(b, d, 10.0, 2), flow(c, d, 10.0, 3), flow(d, p, 10.0, 4), flow(d, q, 10.0, 5), flow(d, e, 5.0, 6), flow(a, e, 5.0, 7)];
+        let (col, back) = flow_columns(&flows, |x| x);
+        assert!(back.is_empty());
+        let at = |id: u32| col[&End::Account(id)];
+        assert_eq!((at(a), at(b), at(c), at(d), at(p), at(q), at(e)), (0, 0, 0, 1, 2, 2, 2));
+        // A loop X → Y → Z → X: one flow closes it; the others still layer.
+        let flows = vec![flow(1, 2, 10.0, 1), flow(2, 3, 10.0, 2), flow(3, 1, 10.0, 3)];
+        let (col, back) = flow_columns(&flows, |x| x);
+        assert_eq!(back, vec![2]);
+        assert_eq!((col[&End::Account(1)], col[&End::Account(2)], col[&End::Account(3)]), (0, 1, 2));
+    }
 
     #[test]
     fn money_flow_counts_spending_saving_and_debt_once() {

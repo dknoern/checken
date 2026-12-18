@@ -361,7 +361,7 @@ impl App {
         self.reg_tab = if other { register::RegTab::Spending } else { register::RegTab::Transactions };
         self.cat_filter = category.filter(|_| !other);
         self.search = payee.unwrap_or_default();
-        self.flow_pick = None;
+        self.flow_ids = None;
         self.back_home = Some(None);
         self.back_report = None;
         self.back_subs = None;

@@ -917,9 +917,15 @@ grew beyond transfers.)
   - Detail: each major's subcategories (second level; deeper ones count under theirs), the 6
     largest and "Other <major>"; spending on the major itself is "<major> (general)". A major
     with no subcategories has no detail.
+  - Every click first clears the register's other filters (search, Status, Category, an earlier
+    band's "Only …", Subscriptions' payee) and starts the list at its top, so the list is the
+    band's transactions and nothing else, whatever was left from before (a tester found clicks
+    landing on the wrong set; leftover hidden filters and the old scroll position were why).
   - Clicks (with "‹ Back to Flow"): an income source or a category band opens the
     Transactions tab filtered to that category (a major takes in its subcategories); Other
-    income → Income tab; Other spending → Spending tab; a savings/loan/moved account band or a
+    income and Other spending → the Transactions tab with exactly the lines the band counts
+    (non-transfer lines in view and in the dates, under any of the grouped categories; "Only
+    Other income" under the filters); a savings/loan/moved account band or a
     "From" source → that account's register. A band into Savings, Loan payments or Moved to
     other accounts → the Transactions tab with only those accounts' lines ("Only Savings: Rainy
     Day Savings, Retirement Fund" under the filters; Show All or Clear Filters undoes it, another
@@ -943,16 +949,29 @@ grew beyond transfers.)
   day first, then within 3 days (the closest date; oldest outflows first) — as the importer
   pairs them. Unpaired lines have "Unmatched" as their other end; they're counted in a note and
   charted only when "Show unmatched" is ticked.
-- Each (from, to) pair sums its amounts; a paired transfer counts once.
-- Layout: senders left, receivers right, each in sidebar order (heading, kind, name); node
-  height ∝ total sent/received, 8 px gaps, one scale for both sides; bands stacked in the other
-  side's order, drawn as cubic ribbons.
+- Each (from, to) pair sums its amounts; a paired transfer counts once. For the chart, the two
+  directions between a pair net to one band from the side that sent more (flows::net_flows,
+  tested); its tip gives both sides ("$400 net ($500 sent, $100 sent back)") and a click lists
+  both sides' transfers ("Only transfers between A and B").
+- Layout (as deep as the money goes, at the person's request: A → Payment A; B → D → Payment B;
+  C → E): each account is one bar, in the column after the furthest account that sends it money
+  (flows::flow_columns, tested), so money can be followed through a chain of accounts. Headings:
+  ACCOUNTS, THEN TO (each middle column), TRANSFERRED TO. A transfer that would loop back to an
+  account already on its path (X → Y → X after netting, or longer) goes to a "Back to X" bar in
+  the next column instead. Columns are in sidebar order (heading, kind, name); node height ∝
+  the larger of in and out, one scale for all columns; bands stacked in the other end's order,
+  drawn as cubic ribbons (a band may cross a column, e.g. income straight into an account
+  further right). A middle label that doesn't fit with its amount shows the name alone (the
+  amount is on hover). The sample data (also what Purge All Data loads with sample data)
+  exercises this: Everyday Checking → Rainy Day Savings → Retirement Fund ($500 IRA
+  contribution) and → Car Loan ($600 extra payment), and Retirement Fund → Everyday Checking
+  ($250 withdrawal), which loops back and shows as "Back to Everyday Checking".
 - Colors by account kind; bands into a Credit Card account are card payments (pink-red) and
   their total is shown separately.
 - Hover a band: its total and count. Click a transfer band: the Transactions tab lists only its
   transactions ("Only transfers A → B" under the filters; Show All or Clear Filters undoes it).
   Click an income band: source → Gross Income opens the Transactions tab filtered to that
-  category ("Other income" opens the Income tab); Gross Income → account opens that account's
+  category ("Other income" lists exactly its lines); Gross Income → account opens that account's
   register on its Income tab. Dates are kept. Every click puts "‹ Back to Flow" above the
   title, which returns to the Flow tab with the accounts and dates it had (and no category or
   transfer filter); going anywhere else drops the link.
