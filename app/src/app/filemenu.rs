@@ -144,7 +144,7 @@ pub fn install(ctx: &egui::Context) -> Option<MenuBar> {
             &item("go_home", "Home", key(cmd, Code::Digit1)),
             &item("go_register", "All Transactions", key(cmd, Code::Digit2)),
             &item("go_reports", "Reports", key(cmd, Code::Digit3)),
-            &item("go_budgets", "Budgets", key(cmd, Code::Digit4)),
+            &item("go_budgets", "Budget", key(cmd, Code::Digit4)),
             &item("go_categories", "Categories", key(cmd, Code::Digit5)),
         ],
     )

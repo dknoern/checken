@@ -181,9 +181,9 @@ struct App {
     flow_unmatched: bool,
     /// The Flow tab: also chart income sources → Gross Income → accounts.
     flow_income: bool,
-    /// The Flow tab: chart the transfers between accounts instead of
-    /// where the money went.
-    flow_between: bool,
+    /// The Flow tab's view: the whole picture, where the money went, or
+    /// the transfers between accounts.
+    flow_view: transfer_flow::FlowView,
     /// Scroll the register to the selected line the next time it's drawn (it
     /// was picked on Home, Subscriptions or by Undelete), then let it be.
     reg_reveal: bool,
@@ -366,7 +366,11 @@ impl App {
             flow_unmatched: false,
             flow_income: true,
             // CHECKEN_FLOW_VIEW=between starts the chart on transfers between accounts (for checks).
-            flow_between: std::env::var("CHECKEN_FLOW_VIEW").as_deref() == Ok("between"),
+            flow_view: match std::env::var("CHECKEN_FLOW_VIEW").as_deref() {
+                Ok("between") => transfer_flow::FlowView::Between,
+                Ok("whole") => transfer_flow::FlowView::Whole,
+                _ => transfer_flow::FlowView::Money,
+            },
             reg_reveal: false,
             // CHECKEN_SETTINGS=1 opens Settings at start (for checks).
             settings_window: (std::env::var("CHECKEN_SETTINGS").as_deref() == Ok("1")).then(settings::SettingsWindow::new),
@@ -642,7 +646,7 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let tabs: [(&str, View); 4] = [("Home", View::Home), ("Reports", View::Reports), ("Budgets", View::Budget), ("Categories", View::Categories)];
+        let tabs: [(&str, View); 4] = [("Home", View::Home), ("Reports", View::Reports), ("Budget", View::Budget), ("Categories", View::Categories)];
         let gap = 30.0;
         let widths: Vec<f32> = tabs
             .iter()

@@ -138,6 +138,40 @@ pub fn income_by_source(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_vi
     out
 }
 
+/// Spending by account and category: (account, category or "" for none,
+/// amount, the transactions behind it), counted as `money_flow` counts
+/// spending (each part by its category's type, refunds coming off, no
+/// category and money out counting as spending, transfers left out); what
+/// nets to nothing or less is left out. Largest first.
+pub fn spending_by_account(ledger: &Ledger, keep: impl Fn(NaiveDate) -> bool, in_view: impl Fn(u32) -> bool) -> Vec<(u32, String, f64, Vec<u64>)> {
+    let mut sums: BTreeMap<(u32, String), (f64, Vec<u64>)> = BTreeMap::new();
+    for t in ledger.transactions.iter().filter(|t| t.transfer.is_none() && keep(t.date) && in_view(t.account)) {
+        for (cat, amount) in t.parts() {
+            if !cat.is_empty() && is_transfer_category(cat) {
+                continue;
+            }
+            let spent = match ledger.category_kind(cat) {
+                Some(CatKind::Expense) => true,
+                Some(CatKind::Income) => false,
+                None => amount < 0.0,
+            };
+            if !spent {
+                continue;
+            }
+            let name = if ledger.category_kind(cat).is_some() { cat.to_string() } else { String::new() };
+            let e = sums.entry((t.account, name)).or_insert((0.0, Vec::new()));
+            e.0 -= amount;
+            if e.1.last() != Some(&t.id) {
+                e.1.push(t.id);
+            }
+        }
+    }
+    let mut out: Vec<(u32, String, f64, Vec<u64>)> =
+        sums.into_iter().map(|((a, c), (v, ids))| (a, c, (v * 100.0).round() / 100.0, ids)).filter(|x| x.2 > 0.004).collect();
+    out.sort_by(|a, b| b.2.total_cmp(&a.2));
+    out
+}
+
 /// Nets the flows between each pair of ends into one, from the side that
 /// sent more (A→B $500 and B→A $100 become A→B $400), keeping both sides'
 /// transactions and counts; pairs that net to nothing are left out. The
@@ -518,5 +552,17 @@ mod tests {
         let mut ids = flows[0].txns.clone();
         ids.sort();
         assert_eq!(ids, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn spending_by_account_adds_up_to_money_flow() {
+        let l = Ledger::sample();
+        let mf = money_flow(&l, |_| true, |_| true);
+        let by_acct = spending_by_account(&l, |_| true, |_| true);
+        let a: f64 = mf.spending.iter().map(|x| x.1).sum();
+        let b: f64 = by_acct.iter().map(|x| x.2).sum();
+        assert!((a - b).abs() < 0.02, "{a} vs {b}");
+        // Dining out is paid with the card; the card's own row says so.
+        assert!(by_acct.iter().any(|(acct, c, _, ids)| *acct == 3 && c == "Food & Dining:Dining Out" && !ids.is_empty()));
     }
 }

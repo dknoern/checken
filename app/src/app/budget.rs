@@ -18,7 +18,7 @@ impl App {
             }
             ui.add_space(-2.0);
         }
-        page_title(ui, "Budgets", "Plan each category for the month, then watch how you're doing.", None);
+        page_title(ui, "Budget", "Plan each category for the month, then watch how you're doing.", None);
         ui.add_space(10.0);
         band(ui, |ui| ui.horizontal(|ui| {
             if ui.button("◀").on_hover_text("Previous month").clicked() {

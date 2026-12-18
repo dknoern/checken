@@ -635,7 +635,7 @@ impl App {
                     self.reg_tab = RegTab::Subscriptions;
                 }
             } else if let Some((month, had_home)) = self.back_budget {
-                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Budgets").size(14.0).color(ACCENT)).frame(false));
+                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Budget").size(14.0).color(ACCENT)).frame(false));
                 if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Return to the budget for {}", month.format("%B %Y"))).clicked() {
                     self.go(View::Budget);
                     self.budget_month = month;

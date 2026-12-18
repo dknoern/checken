@@ -779,14 +779,14 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   "Oct – Dec 2026") with the report choices (This Month, the default; Last Month, Last 3 Months,
   Year to Date, Last 12 Months, All Dates, Custom Dates…), since budgets are by month: the
   budgeted amounts add up every month the dates touch, the actuals only the days inside them.
-  "View Budget" moved up to the title line; it opens the Budgets page at the last month shown (never
+  "View Budget" moved up to the title line; it opens the Budget page at the last month shown (never
   past this month) with a "‹ Back to Home" link above its title. Check hooks:
   CHECKEN_HOME_BUDGET=<as CHECKEN_HOME_IE>; CHECKEN_HOME_DRILL=budget:now.
-- Budgets page, a category's name: a link (blue and underlined under the pointer, a hand, tip "Show
+- Budget page, a category's name: a link (blue and underlined under the pointer, a hand, tip "Show
   this category's transactions for December 2026"). It opens All Transactions on the Transactions
   tab with Custom Dates = that month (first to last day), All Accounts, that category in the
   Category pull-down (a parent takes in its subcategories, as the Budget figures do) and Any
-  Status, with "‹ Back to Budgets" above the title. Back to Budgets returns to the same month (and
+  Status, with "‹ Back to Budget" above the title. Back to Budget returns to the same month (and
   its "‹ Back to Home" link, if it had one); folded categories stay folded. A parent's fold arrow
   alone folds or unfolds it now. Check hook: CHECKEN_HOME_DRILL=budgetcat:<category> (this month).
 - Budget bars: the actual part of each bar (the green income fill, the blue, or red when over,
@@ -891,9 +891,25 @@ grew beyond transfers.)
   no transaction list, no search, no Category or Status pull-downs (they don't change the
   chart) and no item count — only Dates and Accounts, plus Clear Filters while a date range or
   a heading is picked. POCKET_LEDGER_VIEW=flow (or transfers) opens it.
-- Two views, switched at the start of the summary line: "Where Money Went" (default) and
-  "Between Accounts" (the transfer chart described below). CHECKEN_FLOW_VIEW=between starts on
-  the second.
+- Three views, switched at the start of the summary line, in this order (the person's): "Where
+  Money Went" (default), "Between Accounts" (the transfer chart described below) and "Whole
+  Picture" (a trial the person may roll back). CHECKEN_FLOW_VIEW=between|whole starts on the
+  others.
+- Whole Picture (the person's idea: one chart following money in, through accounts, out to
+  categories): SOURCES → ACCOUNTS → THEN TO (as many as transfers chain) → CATEGORY → DETAIL.
+  - Income sources (as below: the 8 largest income categories, the rest "Other income") go
+    straight into the accounts they were paid into (no Gross Income column); a click lists
+    exactly that source's lines in that account ("Only Salary into Everyday Checking").
+  - Accounts and transfers as Between Accounts lays them out (netted pairs, one bar per
+    account in the column after its furthest sender, "Back to X" for a loop — here in the
+    column after its sender, which may be the categories'). Unmatched transfers aren't shown.
+  - Each account → the major categories it paid for (flows::spending_by_account, tested; counted
+    as Where Money Went counts spending), the 8 largest majors (past that 7 and "Other
+    spending"), each its own color; a click lists exactly those lines ("Only Food & Dining from
+    Rewards Card"). Major → subcategories as in Where Money Went (6 largest + "Other <major>",
+    "(general)"); Other spending → its majors; those clicks filter by category.
+  - What an account keeps (saved, or still there) is its bar being taller than what leaves it.
+  - Summary: Income · Moved between accounts · Spent.
 - Where Money Went (flows::money_flow, tested): SOURCES → MONEY IN → WHERE IT WENT → DETAIL.
   - Accounts are spending (Checking, Cash, Credit Card), saving (Savings, Investment, Asset)
     or debt (Loan). Non-transfer lines in view and in the dates: each part by its category's

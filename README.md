@@ -28,7 +28,7 @@
   account and status; search every column; mark items cleared and reconcile.
 - **Categories and subcategories** — organise spending and income with a hierarchy such as
   `Auto:Fuel`; totals roll up to the parent.
-- **Budgets** — plan each category for the month and see progress bars turn orange and red as
+- **Budget** — plan each category for the month and see progress bars turn orange and red as
   you get close to (or over) the limit.
 - **Reports** — saved reports plus standard ones (Budget, Summary, Comparison, Net Worth), with
   charts, details, printing and export.
@@ -42,9 +42,9 @@
 
 ## A quick tour
 
-| Home | Budgets |
+| Home | Budget |
 | --- | --- |
-| <img src="app/docs/images/home.png" alt="Home dashboard: budget, income and expense, net worth, spending by category and recent transactions"> | <img src="app/docs/images/budget.png" alt="Budgets: monthly plan with progress bars"> |
+| <img src="app/docs/images/home.png" alt="Home dashboard: budget, income and expense, net worth, spending by category and recent transactions"> | <img src="app/docs/images/budget.png" alt="Budget: monthly plan with progress bars"> |
 | **Reports** | **Categories** |
 | <img src="app/docs/images/report.png" alt="Monthly Spending report"> | <img src="app/docs/images/categories.png" alt="Categories with subcategories"> |
 
@@ -55,7 +55,7 @@
   - spending by category;
   - recent transactions, which you can search, sort by any column and scroll through;
   - account balances, top spending payees, and uncategorized transactions.
-- **Budgets** lets you type a plan for each category, copy last month's budget, or start from
+- **Budget** lets you type a plan for each category, copy last month's budget, or start from
   last month's actual spending.
 - **Reports** opens a chart and a detail table for any date range; *Edit* changes what a report
   shows.
@@ -87,7 +87,7 @@ you're ready to use your own money:
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘1 – ⌘5 | Home, All Transactions, Reports, Budgets, Categories |
+| ⌘1 – ⌘5 | Home, All Transactions, Reports, Budget, Categories |
 | ⌘N | New transaction |
 | ⇧⌘A | New account |
 | ⇧⌘I | Import a Quicken CSV file |
