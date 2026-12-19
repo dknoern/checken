@@ -11,7 +11,6 @@
 
 <p align="center">
   <a href="https://dknoern.github.io/checken/"><b>Website &amp; downloads</b></a> ·
-  <a href="https://github.com/dknoern/checken"><b>Source code on GitHub</b></a>
 </p>
 
 <p align="center">
