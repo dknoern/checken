@@ -38,6 +38,10 @@ use std::path::PathBuf;
 /// http://localhost:8000 in Bank Connections (or CHECKEN_PLAID_SERVER).
 pub const DEFAULT_SERVER: &str = "https://api.checken.org";
 
+/// Checken's test server: the same server on Plaid's sandbox (made-up banks
+/// and transactions), for trying Bank Sync without a real bank.
+pub const TEST_SERVER: &str = "https://test.api.checken.org";
+
 /// The same server's earlier, retired address; a copy of Checken that saved
 /// it moves to the new one (same server and data, so its key still works).
 const EARLIER_SERVER: &str = "https://checken.tipslap.com";
@@ -90,12 +94,71 @@ pub struct PlaidData {
     /// blank until the server issues one.
     #[serde(default)]
     pub subscriber_key: String,
+    /// The other servers this ledger has used (by address): their key and
+    /// bank connections, put back when it switches back to one. The keys are
+    /// secrets, kept out of backups like `subscriber_key`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parked: BTreeMap<String, ParkedServer>,
+}
+
+/// What a ledger had on a server it switched away from.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ParkedServer {
+    #[serde(default)]
+    pub subscriber_key: String,
+    #[serde(default)]
+    pub items: Vec<PlaidItem>,
+    #[serde(default)]
+    pub links: BTreeMap<u32, PlaidLink>,
+}
+
+/// A server address as Checken compares them: no trailing slash, blank (and
+/// the retired address) meaning the default server.
+pub fn canonical_server(url: &str) -> String {
+    let s = url.trim().trim_end_matches('/');
+    if s.is_empty() || s == EARLIER_SERVER { DEFAULT_SERVER.into() } else { s.to_string() }
 }
 
 impl PlaidData {
     pub fn server(&self) -> String {
-        let s = self.server_url.trim().trim_end_matches('/');
-        if s.is_empty() || s == EARLIER_SERVER { DEFAULT_SERVER.into() } else { s.to_string() }
+        canonical_server(&self.server_url)
+    }
+
+    /// Moves this ledger to another server. What it had on the one it leaves
+    /// (its key, bank connections and which accounts they feed) is set aside,
+    /// and what it had on the new one, if it was there before, comes back; so
+    /// trying the test server and returning loses nothing. Returns whether
+    /// the server changed.
+    pub fn switch_server(&mut self, url: &str) -> bool {
+        let (from, to) = (self.server(), canonical_server(url));
+        if from == to {
+            return false;
+        }
+        let here = ParkedServer {
+            subscriber_key: std::mem::take(&mut self.subscriber_key),
+            items: std::mem::take(&mut self.items),
+            links: std::mem::take(&mut self.links),
+        };
+        if !here.subscriber_key.is_empty() || !here.items.is_empty() || !here.links.is_empty() {
+            self.parked.insert(from, here);
+        }
+        let back = self.parked.remove(&to).unwrap_or_default();
+        self.subscriber_key = back.subscriber_key;
+        self.items = back.items;
+        self.links = back.links;
+        self.server_url = if to == DEFAULT_SERVER { String::new() } else { to };
+        true
+    }
+
+    /// The keys set aside for other servers, without their bank connections
+    /// (those belong to the ledger they were made in): what stays with this
+    /// computer when another ledger is opened.
+    pub fn parked_keys(&self) -> BTreeMap<String, ParkedServer> {
+        self.parked
+            .iter()
+            .filter(|(_, p)| !p.subscriber_key.is_empty())
+            .map(|(s, p)| (s.clone(), ParkedServer { subscriber_key: p.subscriber_key.clone(), ..Default::default() }))
+            .collect()
     }
 
     /// The server and this copy of Checken's key with it, for requests.
@@ -1016,6 +1079,25 @@ handler.open();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_to_the_test_server_and_back_keeps_everything() {
+        let mut p = PlaidData { subscriber_key: "prod-key".into(), ..Default::default() };
+        p.items.push(PlaidItem { item_id: "real-bank".into(), ..Default::default() });
+        p.links.insert(7, PlaidLink { item_id: "real-bank".into(), ..Default::default() });
+        assert!(p.switch_server(TEST_SERVER));
+        assert_eq!(p.server(), TEST_SERVER);
+        assert!(p.subscriber_key.is_empty() && p.items.is_empty() && p.links.is_empty());
+        p.subscriber_key = "test-key".into();
+        p.items.push(PlaidItem { item_id: "sandbox-bank".into(), ..Default::default() });
+        assert!(p.switch_server(""));
+        assert_eq!((p.server().as_str(), p.server_url.as_str(), p.subscriber_key.as_str()), (DEFAULT_SERVER, "", "prod-key"));
+        assert_eq!(p.items[0].item_id, "real-bank");
+        assert!(p.links.contains_key(&7));
+        assert!(p.switch_server("https://test.api.checken.org/"));
+        assert_eq!((p.subscriber_key.as_str(), p.items[0].item_id.as_str()), ("test-key", "sandbox-bank"));
+        assert!(!p.switch_server(TEST_SERVER));
+    }
 
     #[test]
     fn curl_config_values_are_escaped() {

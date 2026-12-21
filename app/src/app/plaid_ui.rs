@@ -99,7 +99,7 @@ pub struct PlaidUi {
     fresh: Vec<(u32, String)>,
     /// The account a "Connect to Bank" started from, offered first.
     target: Option<u32>,
-    settings: Option<(String, String)>,
+    pub(super) settings: Option<(String, String)>,
     /// Updates finished in this run of the job, for the summary.
     summary: Applied,
     failures: Vec<String>,
@@ -1248,14 +1248,45 @@ impl App {
                 ui.label(RichText::new("Bank Connections (Plaid)").size(22.0).color(NAVY));
                 ui.add_space(10.0);
                 egui::Grid::new("plaid_settings_grid").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-                    ui.label("Plaid server:");
-                    ui.add(egui::TextEdit::singleline(&mut server).desired_width(400.0));
+                    // Checken's server, the test server (Plaid sandbox), or another address.
+                    ui.label("Server:");
+                    let now = plaid::canonical_server(&server);
+                    let pick = if now == plaid::DEFAULT_SERVER {
+                        0
+                    } else if now == plaid::TEST_SERVER {
+                        1
+                    } else {
+                        2
+                    };
+                    let names = ["Checken (api.checken.org)", "Test: Plaid sandbox (test.api.checken.org)", "Other address…"];
+                    egui::ComboBox::from_id_salt("plaid_server_pick").width(400.0).selected_text(names[pick]).show_ui(ui, |ui| {
+                        if ui.selectable_label(pick == 0, names[0]).clicked() {
+                            server = plaid::DEFAULT_SERVER.into();
+                        }
+                        if ui.selectable_label(pick == 1, names[1]).on_hover_text("Made-up banks and transactions, for trying Bank Sync").clicked() {
+                            server = plaid::TEST_SERVER.into();
+                        }
+                        if ui.selectable_label(pick == 2, names[2]).clicked() && pick != 2 {
+                            server = "http://localhost:8000".into();
+                        }
+                    });
                     ui.end_row();
+                    if pick == 2 {
+                        ui.label("Address:");
+                        ui.add(egui::TextEdit::singleline(&mut server).desired_width(400.0));
+                        ui.end_row();
+                    }
                     ui.label("");
-                    ui.label(
-                        RichText::new("The server keeps your Plaid keys and each bank's access key, as Plaid recommends. Checken only knows each connection's id.")
-                            .color(MUTED),
-                    );
+                    let note = if pick == 1 {
+                        "The test server uses Plaid's sandbox: sign in to a bank with user_good / pass_good to get made-up accounts and transactions, which are added to this file. Your banks on Checken's server are set aside and come back when you switch back."
+                    } else {
+                        "The server keeps your Plaid keys and each bank's access key, as Plaid recommends. Checken only knows each connection's id."
+                    };
+                    // Wrapped to the pull-down's width, so a long note can't widen the window.
+                    ui.allocate_ui(egui::vec2(400.0, 0.0), |ui| {
+                        ui.set_max_width(400.0);
+                        ui.add(egui::Label::new(RichText::new(note).color(if pick == 1 { ORANGE } else { MUTED })).wrap());
+                    });
                     ui.end_row();
                 });
                 ui.add_space(12.0);
@@ -1465,17 +1496,18 @@ impl App {
             self.plaid.prune_note = None;
         }
         if (save || demo) && !close {
-            let server_t = server.trim().trim_end_matches('/').to_string();
-            let new_url = if server_t == plaid::DEFAULT_SERVER { String::new() } else { server_t };
-            if new_url != self.ledger.plaid.server_url {
-                // A different server: this Checken registers with it afresh.
-                self.ledger.plaid.subscriber_key.clear();
+            // Another server: what this ledger had on the one it leaves is set
+            // aside, and what it had on the new one before comes back.
+            let switched = self.ledger.plaid.switch_server(&server);
+            if switched {
+                self.plaid.server_items = None;
             }
-            self.ledger.plaid.server_url = new_url;
             self.plaid.billing = None;
             self.dirty = true;
             if demo {
                 self.plaid_connect_from_server(ctx);
+            } else if switched {
+                self.status = format!("Now using {}.", server_label(&self.ledger.plaid.server()));
             } else {
                 self.status = "Saved the Plaid settings.".into();
             }
@@ -1506,4 +1538,13 @@ pub(super) fn dialog_frame() -> egui::Frame {
         .corner_radius(10.0)
         .stroke(Stroke::new(1.0, Color32::from_gray(190)))
         .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(70) })
+}
+
+/// How Bank Connections names a server.
+pub(super) fn server_label(url: &str) -> String {
+    match url {
+        plaid::DEFAULT_SERVER => "Checken's bank server (api.checken.org)".into(),
+        plaid::TEST_SERVER => "the test server (Plaid sandbox, test.api.checken.org)".into(),
+        other => other.to_string(),
+    }
 }

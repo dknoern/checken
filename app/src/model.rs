@@ -820,6 +820,9 @@ impl Ledger {
         let mut l = self.clone();
         l.plaid.subscriber_key.clear();
         l.plaid.server_url.clear();
+        for p in l.plaid.parked.values_mut() {
+            p.subscriber_key.clear();
+        }
         l
     }
 
@@ -1524,8 +1527,10 @@ mod tests {
         let mut l = Ledger::sample();
         l.plaid.subscriber_key = "secret-key".into();
         l.plaid.server_url = "https://example.invalid".into();
+        l.plaid.parked.insert("https://other.invalid".into(), crate::plaid::ParkedServer { subscriber_key: "other-key".into(), ..Default::default() });
         let b = l.for_backup();
         assert!(b.plaid.subscriber_key.is_empty() && b.plaid.server_url.is_empty());
+        assert!(b.plaid.parked.values().all(|p| p.subscriber_key.is_empty()));
         assert_eq!(b.transactions.len(), l.transactions.len());
         let dir = std::env::temp_dir().join(format!("checken-perm-test-{}", std::process::id()));
         private_dir(&dir).unwrap();

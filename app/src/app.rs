@@ -138,6 +138,13 @@ struct App {
     /// With back_home: a category's transactions opened from the Budgets page
     /// (its month, and whether Budgets itself had "Back to Home"), to go back to.
     back_budget: Option<(NaiveDate, bool)>,
+    /// With back_home: a category's transactions opened from the Categories
+    /// page's right-click menu, for "‹ Back to Categories".
+    back_categories: bool,
+    /// The Category filter shows only transactions filed directly under this
+    /// category, not its subcategories (from Categories › Show Transactions).
+    /// It lapses as soon as the Category filter shows anything else.
+    cat_only: Option<String>,
     /// Opened from a band in the Flow tab's chart: the register it was in
     /// (account, heading, dates), for "Back to Flow".
     back_flow: Option<(Option<u32>, Option<Scope>, register::DateFilter)>,
@@ -350,6 +357,8 @@ impl App {
             back_report: None,
             back_subs: None,
             back_budget: None,
+            back_categories: false,
+            cat_only: None,
             back_flow: None,
             svc_filter: None,
             multi: BTreeSet::new(),
@@ -489,6 +498,11 @@ impl App {
                     app.go(View::Budget);
                     app.budget_category_txns(c.to_string(), first_of_month(today()));
                 }
+                // categorytxns:<name>, as Show Transactions in that category's right-click menu.
+                Some(("categorytxns", c)) => {
+                    app.go(View::Categories);
+                    app.category_txns(c.to_string());
+                }
                 // account:<name>, as a click on that line of Account Balances.
                 Some(("account", n)) => {
                     if let Some(id) = app.ledger.accounts.iter().find(|a| a.name == n).map(|a| a.id) {
@@ -559,6 +573,7 @@ impl App {
             self.back_report = None;
             self.back_subs = None;
             self.back_budget = None;
+            self.back_categories = false;
             self.back_flow = None;
             self.flow_accts = None;
             self.svc_filter = None;
@@ -573,6 +588,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_categories = false;
         self.back_flow = None;
         self.flow_accts = None;
         if self.acct_filter != account || self.scope.is_some() {
@@ -595,6 +611,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_categories = false;
         self.back_flow = None;
         self.flow_accts = None;
         if self.scope != Some(scope) || self.acct_filter.is_some() {
@@ -1264,6 +1281,13 @@ impl eframe::App for App {
                     self.plaid_connect_from_server(&ctx);
                 }
                 "settings" => self.plaid_open_settings(),
+                // Bank Connections with the test server picked, not saved yet (for checks).
+                "settings-test" => {
+                    self.plaid_open_settings();
+                    if let Some(s) = self.plaid.settings.as_mut() {
+                        s.0 = crate::plaid::TEST_SERVER.into();
+                    }
+                }
                 // Shows the update button turning, as during a download (for checks).
                 "spinning" => self.plaid.busy = Some("Updating from the bank…".into()),
                 // The Bank Sync windows, with a made-up subscription (for checks and screenshots).

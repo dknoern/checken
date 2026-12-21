@@ -241,13 +241,34 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
 
 ## Bank server on AWS (quickstart node/infra, AWS CDK)
 
-Checken's default server is https://api.checken.org: CloudFront with an ACM certificate (us-east-1)
-for api.checken.org and Route 53 A/AAAA alias records in the checken.org zone; stack CheckenServer in
-us-west-2. The earlier address, checken.tipslap.com, was retired (2026-12-02); a ledger that saved it
-is moved to the new address, where the same server and data answer, so its key keeps working. A
-ledger with no server set uses the default; Bank Connections can point at http://localhost:8000.
-A key from another server is unknown there, so Checken registers again automatically; banks
-connected on another server must be connected again.
+Two stacks in us-west-2, both from one CDK app (node/infra, settings in cdk.json `stages`):
+
+| Stack | Address | Plaid | SES identity checken.org |
+| --- | --- | --- | --- |
+| CheckenServer-Prod | https://api.checken.org (Checken's default) | production | created here (DKIM, DMARC) |
+| CheckenServer-Test | https://test.api.checken.org | sandbox | shared (send permission only) |
+
+Each stack's resources are named after it: `<stack>-Data` (table), `<stack>/Settings` and
+`<stack>/OriginVerify` (secrets), `<stack>-Server` (function), `/aws/lambda/<stack>-Server` (logs),
+`<stack>-PassHost` (CloudFront function), distribution comment "Checken bank server (<stack>)", tag
+checken:stage; the function gets CHECKEN_STAGE. One ACM certificate in us-east-1 covering
+api.checken.org and *.api.checken.org serves both. `npm run deploy:test` / `deploy:prod` (a bare
+`cdk deploy` refuses with two stacks). Moving from the old single stack `CheckenServer`: delete it
+first (it holds api.checken.org and the SES identity), then deploy prod and refill its secret;
+the new table starts empty, so copies of Checken register again and banks are reconnected.
+The earlier address, checken.tipslap.com, was retired (2026-12-02); a ledger that saved it is moved
+to api.checken.org.
+
+Switching servers in Checken: File › Bank Connections › Server is a pull-down: "Checken
+(api.checken.org)", "Test: Plaid sandbox (test.api.checken.org)" (orange note: sandbox sign-in
+user_good / pass_good, made-up accounts added to this file, your banks set aside), or "Other
+address…" (a text field, e.g. http://localhost:8000). Save switches. The ledger's key, bank
+connections and account links on the server it leaves are set aside (`plaid.parked`, by address)
+and come back when it returns, so trying the test server and going back loses nothing; a server
+used for the first time registers this Checken automatically. Status: "Now using the test server
+(Plaid sandbox, test.api.checken.org)." Set-aside keys are secrets: left out of backups, and kept
+(without their connections) when another data file is opened or restored. Check hook:
+CHECKEN_PLAID=settings-test opens Bank Connections with Test picked (not saved).
 
 The same server runs locally (`node index.js`, files in node/.data) or on AWS:
 CloudFront → Lambda function URL → Lambda (node/lambda.js → index.js through serverless-http).
@@ -789,6 +810,16 @@ the newest build the website lists in https://checken.org/downloads.json (writte
   Status, with "‹ Back to Budget" above the title. Back to Budget returns to the same month (and
   its "‹ Back to Home" link, if it had one); folded categories stay folded. A parent's fold arrow
   alone folds or unfolds it now. Check hook: CHECKEN_HOME_DRILL=budgetcat:<category> (this month).
+- Categories page, right-click a category: the menu (Edit Category…, Delete Category, New
+  Category…, New Subcategory…) ends with a separator and "Show Transactions" (tip: "The
+  transactions filed under <name> itself, not its subcategories" for a parent, "Every transaction
+  filed under <name>" otherwise). It opens All Transactions on the Transactions tab with All Dates,
+  All Accounts, Any Status and only the lines filed directly under that category: a parent's
+  subcategories are left out, so what could move into a subcategory is easy to see. The Category
+  pull-down then reads "<name> only" for a parent. Picking anything in the pull-down (even the same
+  category) takes in subcategories again, as before; Clear Filters drops it. "‹ Back to
+  Categories" above the title returns to the Categories page as it was (the category stays
+  selected). Check hook: CHECKEN_HOME_DRILL=categorytxns:<category>.
 - Budget bars: the actual part of each bar (the green income fill, the blue, or red when over,
   expenses fill, plus its amount when that sits beside the fill) takes a click. Under the pointer the
   fill darkens (an amount beside it turns blue and underlined), with a hand and a tip ("Show the

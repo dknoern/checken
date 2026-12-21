@@ -34,11 +34,24 @@ enum CatAct {
     Edit(String),
     Remove(String),
     New(Option<String>),
+    Show(String),
 }
 
 const ROW_H: f32 = 30.0;
 
 impl App {
+    /// Categories › Show Transactions: All Transactions over All Dates with
+    /// only the transactions filed directly under the category (a parent's
+    /// subcategories left out, to see what could move into them), and
+    /// "‹ Back to Categories".
+    pub(super) fn category_txns(&mut self, name: String) {
+        self.drill_down(register::DateFilter::All, None, None);
+        self.reg_tab = register::RegTab::Transactions;
+        self.cat_filter = Some(name.clone());
+        self.cat_only = Some(name);
+        self.back_categories = true;
+    }
+
     pub(super) fn categories(&mut self, ui: &mut egui::Ui) {
         page_title(ui, "Categories", "Categories and their subcategories group your income and spending for budgets and reports.", None);
         ui.add_space(10.0);
@@ -159,12 +172,26 @@ impl App {
                         act = Some(CatAct::New(Some(full.clone())));
                         ui.close();
                     }
+                    ui.separator();
+                    let tip = if kids {
+                        format!("The transactions filed under {} itself, not its subcategories", cat_leaf(&full))
+                    } else {
+                        format!("Every transaction filed under {}", cat_leaf(&full))
+                    };
+                    if ui.button("Show Transactions").on_hover_text(tip).clicked() {
+                        act = Some(CatAct::Show(full.clone()));
+                        ui.close();
+                    }
                 });
             }
         });
 
         match act {
             Some(CatAct::Select(n)) => self.cat_selected = Some(n),
+            Some(CatAct::Show(n)) => {
+                self.cat_selected = Some(n.clone());
+                self.category_txns(n);
+            }
             Some(CatAct::Fold(n)) => {
                 if !self.cat_collapsed.remove(&n) {
                     self.cat_collapsed.insert(n);

@@ -366,6 +366,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_categories = false;
         self.back_flow = None;
         self.flow_accts = None;
     }
@@ -395,6 +396,7 @@ impl App {
         self.back_report = None;
         self.back_subs = None;
         self.back_budget = None;
+        self.back_categories = false;
         self.back_flow = None;
         self.flow_accts = None;
     }

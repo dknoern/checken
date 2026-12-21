@@ -519,9 +519,11 @@ impl App {
             // else sent) can't tie this Checken's banks to another account.
             let key = std::mem::take(&mut self.ledger.plaid.subscriber_key);
             let server = std::mem::take(&mut self.ledger.plaid.server_url);
+            let parked = self.ledger.plaid.parked_keys();
             self.ledger = pending.ledger;
             self.ledger.plaid.subscriber_key = key;
             self.ledger.plaid.server_url = server;
+            self.ledger.plaid.parked = parked;
             self.acct_filter = None;
             self.selected = None;
             self.form = None;
@@ -629,9 +631,11 @@ impl App {
         // person, not to this data (the server still has the subscription).
         let server_url = std::mem::take(&mut self.ledger.plaid.server_url);
         let key = std::mem::take(&mut self.ledger.plaid.subscriber_key);
+        let parked = self.ledger.plaid.parked_keys();
         self.ledger = if sample { Ledger::sample() } else { Ledger::starter() };
         self.ledger.plaid.server_url = server_url;
         self.ledger.plaid.subscriber_key = key;
+        self.ledger.plaid.parked = parked;
         self.ledger.normalize_categories();
         self.acct_filter = None;
         self.scope = None;

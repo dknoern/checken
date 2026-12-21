@@ -265,6 +265,7 @@ pub struct RowsKey {
     flow_accts: Option<Vec<u32>>,
     svc: Option<(String, usize, Option<u64>)>,
     use_cat: bool,
+    cat_only: bool,
     day: NaiveDate,
 }
 
@@ -382,6 +383,12 @@ impl App {
     }
 
     /// The category name a split line shows (empty means Uncategorized).
+    /// Whether the Category filter is showing only its own transactions (not
+    /// its subcategories'), as Categories › Show Transactions asks.
+    pub(super) fn cat_only_on(&self) -> bool {
+        self.cat_only.is_some() && self.cat_only == self.cat_filter
+    }
+
     fn part_name(c: &str) -> String {
         if c.is_empty() { "Uncategorized".into() } else { c.to_string() }
     }
@@ -420,6 +427,7 @@ impl App {
             flow_accts: self.flow_accts.as_ref().map(|(_, ids)| ids.clone()),
             svc: self.svc_filter.as_ref().map(|(n, ids)| (n.clone(), ids.len(), ids.iter().next().copied())),
             use_cat: use_cat_filter,
+            cat_only: self.cat_only_on(),
             day: today(),
         };
         if let Some((k, rows)) = self.rows_cache.borrow().iter().find(|(k, _)| *k == key) {
@@ -503,6 +511,7 @@ impl App {
 
     fn find_visible_rows(&self, use_cat_filter: bool) -> Vec<Row> {
         let needle = self.search.to_lowercase();
+        let only = self.cat_only_on();
         let mut rows = self.all_rows();
         // A band clicked in the Flow chart: exactly the transactions it counts.
         let flow_ids = self.flow_ids.as_ref().map(|(_, ids)| ids);
@@ -519,6 +528,11 @@ impl App {
                 && self.flow_accts.as_ref().is_none_or(|(_, ids)| ids.contains(&r.account));
             let cat_ok = !use_cat_filter
                 || self.cat_filter.as_ref().is_none_or(|c| {
+                    // From Categories › Show Transactions: only lines filed directly
+                    // under the category, not under its subcategories.
+                    if only {
+                        return t.transfer.is_none() && t.parts().iter().any(|(p, _)| Self::part_name(p) == *c);
+                    }
                     *c == self.chart_name(t, r.account)
                         || t.splits.iter().any(|s| cat_top(&Self::part_name(&s.category)) == c.as_str())
                         // The Category pull-down: a category takes in its subcategories.
@@ -643,6 +657,11 @@ impl App {
                         self.back_home = Some(None);
                     }
                 }
+            } else if self.back_categories {
+                let back = ui.add(egui::Button::new(RichText::new("‹  Back to Categories").size(14.0).color(ACCENT)).frame(false));
+                if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the Categories page, as you left it").clicked() {
+                    self.go(View::Categories);
+                }
             } else if let Some(name) = self.back_report.clone() {
                 let back = ui.add(egui::Button::new(RichText::new(format!("‹  Back to {name}")).size(14.0).color(ACCENT)).frame(false));
                 if back.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Return to the report").clicked() {
@@ -730,7 +749,12 @@ impl App {
                     return;
                 }
                 // Category, between Accounts and Status, as in Quicken.
-                let cat_label = self.cat_filter.clone().unwrap_or_else(|| "All Categories".into());
+                let cat_label = match &self.cat_filter {
+                    // Only its own transactions: say so, when it has subcategories.
+                    Some(c) if self.cat_only_on() && self.ledger.has_subcategories(c) => format!("{} only", cat_leaf(c)),
+                    Some(c) => c.clone(),
+                    None => "All Categories".into(),
+                };
                 let mut cat_pick: Option<Option<String>> = None;
                 egui::ComboBox::from_id_salt("cat_filter").width(if custom { 140.0 } else { 180.0 }).height(500.0).selected_text(cat_label).show_ui(ui, |ui| {
                     if ui.selectable_label(self.cat_filter.is_none(), "All Categories").clicked() {
@@ -746,6 +770,8 @@ impl App {
                     }
                 });
                 if let Some(p) = cat_pick {
+                    // A pick here takes in subcategories again.
+                    self.cat_only = None;
                     self.cat_filter = p;
                 }
                 // Each status has the dot the register shows for it, left of its name.

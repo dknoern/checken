@@ -411,6 +411,12 @@
       "source": "src/app/budget.rs budget_category_txns"
     },
     {
+      "name": "Categories Show Transactions",
+      "group": "categories",
+      "value": "Right-click menu item: All Transactions, All Dates, only lines filed directly under the category (not its subcategories); pull-down reads '<name> only'; '‹ Back to Categories'",
+      "source": "src/app/categories.rs category_txns, src/app/register.rs cat_only_on"
+    },
+    {
       "name": "Report Details line click",
       "group": "reports",
       "value": "Category/payee/group line opens All Transactions (Custom Dates) with Back to <report>; account line opens that account; transaction line opens it selected; Summary cell opens its interval",
@@ -499,6 +505,18 @@
       "group": "register",
       "value": "Kept between frames; recomputed on a data change (saved-change count + numeric fingerprint) or a filter/sort/accounts/day change",
       "source": "src/app/register.rs visible_rows, ledger_stamp, balances"
+    },
+    {
+      "name": "Bank servers",
+      "group": "bank-sync",
+      "value": "Prod https://api.checken.org (default, Plaid production, stack CheckenServer-Prod); Test https://test.api.checken.org (Plaid sandbox, stack CheckenServer-Test)",
+      "source": "src/plaid.rs DEFAULT_SERVER, TEST_SERVER; quickstart node/infra/cdk.json stages"
+    },
+    {
+      "name": "Server switch",
+      "group": "bank-sync",
+      "value": "Bank Connections › Server pull-down (Checken / Test / Other address); the left server's key, banks and links are set aside by address and restored on return",
+      "source": "src/plaid.rs switch_server, src/app/plaid_ui.rs plaid_settings_dialog"
     },
     {
       "name": "Multi-select",
