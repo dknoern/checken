@@ -113,8 +113,7 @@ docs. Quicken's own bank download (its sidebar ⟳ button) is the model for the 
 
 Server (quickstart node/index.js):
 - Access tokens never leave the server. `set_access_token` stores the token in
-  `node/.data/plaid-items.json` (folder 0700, file 0600, git-ignored) and answers `{item_id}`
-  only; `/api/info` answers `{item_id, products}`. After a restart the newest stored item is the
+  the DynamoDB table named by TABLE_NAME (`ITEM#<item_id>`) and answers `{item_id}` only; `/api/info` answers `{item_id, products}`. After a restart the newest stored item is the
   demo's current one.
 - Item endpoints, for this computer only (loopback check): `GET /api/items` (ids and bank
   names), `GET /api/items/:id/accounts`, `POST /api/items/:id/transactions/sync {cursor}` (all
@@ -134,8 +133,18 @@ Checken:
   update, after which Checken's copy is cleared away.
 - Each bank account goes to a new Checken account (kind from Plaid type/subtype: credit →
   Credit Card, loan → Loan, investment → Brokerage, depository savings/money market/cd/hsa →
-  Savings, other depository → Checking), an existing account (default: same name, same last
-  four digits, or the account "Connect to Bank" was started from), or nowhere.
+  Savings, other depository → Checking), an existing account, or nowhere. Default
+  (`plaid::already_tracked`): the account already linked on this connection; else one at the
+  same bank with the same last four digits (the account's own record, its link's, or digits in
+  its name like "••1234"/"(...4004)"), even one fed by an earlier connection of the same bank,
+  which then moves to this connection (its downloads count as the person's own, so nothing is
+  added twice); else an unlinked account with the same name whose digits don't differ; else the
+  account "Connect to Bank" was started from; else a new account. Bank names match loosely
+  (`model::same_bank`: "Chase" = "JPMorgan Chase Bank, N.A."; filler words like Bank, N.A.,
+  Credit Union ignored; a blank one is unknown).
+- Accounts remember their bank and last four digits (`Account.institution`, `Account.mask`,
+  saved only when known): set when a bank connection feeds them, and when a bank file
+  (QFX/OFX, ORG + ACCTID) makes or fills them.
 - Amounts: Plaid's positive = money out, so Checken amount = −Plaid amount.
 - Pending transactions wait until they post. Posted ones are added as Cleared.
 - Already there (same account, date and amount, not from Plaid) → matched, not added twice.
@@ -164,8 +173,8 @@ with Quicken's Web Connect header):
   Entities &amp; &lt; &gt; &apos; &quot; are decoded. Added as Cleared.
 - LEDGERBAL/BALAMT: a new account's starting balance = bank balance − the file's total, dated
   at its first transaction; ignored for accounts already in Checken.
-- Matching an existing account: same name, else the same last four digits in its name or on
-  its Plaid connection.
+- Matching an existing account: same name, else the same last four digits (its own record, in
+  its name, or on its Plaid connection) at the same bank (or a bank not known).
 - No categories in the file: a payee the person categorised before gets that category when
   the money goes the same way; otherwise Uncategorized.
 - Then the same preview, duplicate check (account, date, amount) and safety copy as CSV import.
@@ -208,7 +217,7 @@ keys it's a subscription: $2.00/month by default. One server process (the quicks
 node/index.js with node/billing.js) handles Plaid and Stripe.
 
 - Registration: the first bank action asks the server for a key (`POST /api/billing/register`);
-  the server keeps only its SHA-256 (`node/.data/subscribers.json`, 0600). Checken keeps it in
+  the server keeps only its SHA-256 (`KEY#<sha256>` in its DynamoDB table). Checken keeps it in
   the ledger (`plaid.subscriber_key`) and sends it as `X-Checken-Key` and `Authorization: Bearer`
   (CloudFront, in front of the AWS server, passes X-Checken-Key on for every method), handed to curl
   as a config on its input (never on the command line). A server that doesn't know the key → register
@@ -238,6 +247,24 @@ node/index.js with node/billing.js) handles Plaid and Stripe.
 - Bank Connections shows "Active, $2.00/month. Renews <date>." (or cancelled/ended/payment
   problem) with Manage Subscription… (Stripe's customer portal in the browser) or Subscribe….
 - No Stripe key on the server, or an older server: Bank Sync is free, as before.
+- Payment problems are said plainly (`plaid::payment_problem`): any Stripe error, server failure
+  or unexpected answer from Subscribe or Manage Subscription shows only "Bank Sync payments are
+  having trouble right now. Please try again in a little while."; an unreachable server says
+  "Couldn't reach Bank Sync. Check your internet connection and try again."; only the server's
+  messages meant for people (EMAIL_REQUIRED, NO_SUBSCRIPTION, BILLING_OFF, CHECKEN_KEY_REQUIRED,
+  ACCOUNT_CONFLICT) are passed on, without their code. The server logs Stripe's own message and
+  answers 502 STRIPE_ERROR "Payments aren't available right now. Please try again later."
+- Stale Stripe customer: before Checkout the server checks the subscriber's Stripe customer still
+  exists; one that's deleted or missing (another Stripe account or test/live mode after a key
+  change) is replaced by a new customer, and the old subscription id is dropped.
+- Tester vouchers: Checkout shows Stripe's "Add promotion code" box (`allow_promotion_codes`);
+  codes come from a coupon made in the Stripe dashboard (e.g. 100% off for 3 months). A card is
+  still collected (not charged while free; "if_required" made Stripe's page fail with Managed
+  Payments on); /billing/done only needs the session complete, so it records the subscription
+  like a paid one.
+- Stripe Tax: the built-in price's product carries tax code BANK_SYNC_TAX_CODE (default
+  txcd_10103000, SaaS - personal use; empty sends none). With STRIPE_PRICE_ID, the product's tax
+  code is set in the Stripe dashboard.
 
 ## Bank server on AWS (quickstart node/infra, AWS CDK)
 
@@ -270,9 +297,12 @@ used for the first time registers this Checken automatically. Status: "Now using
 (without their connections) when another data file is opened or restored. Check hook:
 CHECKEN_PLAID=settings-test opens Bank Connections with Test picked (not saved).
 
-The same server runs locally (`node index.js`, files in node/.data) or on AWS:
+The same server runs locally (`node index.js`) or on AWS:
 CloudFront → Lambda function URL → Lambda (node/lambda.js → index.js through serverless-http).
-- Storage: node/store.js. Files by default; `STORAGE=dynamodb` uses one DynamoDB table (pk
+- Storage: node/store.js. Always the DynamoDB table named by TABLE_NAME (required; no file
+  storage): each stack sets its own, and the local server uses the test stack's
+  (`TABLE_NAME=CheckenServer-Test-Data` in .env, with the AWS CLI's sign-in), so it shares the
+  test server's subscribers and banks. One table (pk
   ITEM#/SUB#/KEY#; indexes byOwner, byStripeCustomer; the key lookup is written with the
   subscriber in one transaction and read consistently, so a new Checken can use its key at once).
 - Secrets: Plaid/Stripe keys in a Secrets Manager JSON secret, read when a copy of the function

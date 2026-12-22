@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn money_flow_counts_spending_saving_and_debt_once() {
         let mut l = Ledger::default();
-        let acct = |id, kind| Account { id, name: format!("A{id}"), kind, opening_balance: 0.0, opening_date: d(1), closed: false };
+        let acct = |id, kind| Account { id, name: format!("A{id}"), kind, opening_balance: 0.0, opening_date: d(1), closed: false, institution: String::new(), mask: String::new() };
         l.accounts = vec![
             acct(1, AccountKind::Checking),
             acct(2, AccountKind::Savings),

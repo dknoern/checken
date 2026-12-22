@@ -535,19 +535,41 @@ pub fn check_access(ep: &mut Endpoint) -> Result<(Access, Option<String>), Strin
     Ok((access, issued))
 }
 
+/// What people see when paying for Bank Sync goes wrong on the server's or
+/// Stripe's side: no internals, just that it's temporary.
+pub const PAYMENTS_DOWN: &str = "Bank Sync payments are having trouble right now. Please try again in a little while.";
+
+/// A payment problem said plainly. Only the server's messages meant for
+/// people (sign in first, nothing to manage yet...) are passed on, without
+/// their code; Stripe's errors, server failures and anything unexpected
+/// become [`PAYMENTS_DOWN`], and an unreachable server says to check the
+/// connection.
+pub fn payment_problem(err: &str) -> String {
+    if err.starts_with("Couldn't reach") || err.starts_with("Couldn't start curl") {
+        return "Couldn't reach Bank Sync. Check your internet connection and try again.".into();
+    }
+    const FOR_PEOPLE: [&str; 5] = ["EMAIL_REQUIRED", "NO_SUBSCRIPTION", "BILLING_OFF", "CHECKEN_KEY_REQUIRED", "ACCOUNT_CONFLICT"];
+    for code in FOR_PEOPLE {
+        if let Some(msg) = err.strip_suffix(&format!(" ({code})")) {
+            return msg.to_string();
+        }
+    }
+    PAYMENTS_DOWN.into()
+}
+
 /// A Stripe Checkout page for subscribing (None: already subscribed).
 pub fn checkout_url(ep: &Endpoint) -> Result<Option<String>, String> {
-    let v = request(ep, "POST", "/api/billing/checkout", Some(&json!({})))?;
+    let v = request(ep, "POST", "/api/billing/checkout", Some(&json!({}))).map_err(|e| payment_problem(&e))?;
     if v.get("already_active").and_then(Value::as_bool) == Some(true) {
         return Ok(None);
     }
-    v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).map(|u| Some(u.to_string())).ok_or_else(|| "Stripe didn't give a payment page.".into())
+    v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).map(|u| Some(u.to_string())).ok_or_else(|| PAYMENTS_DOWN.into())
 }
 
 /// Stripe's customer portal (change the card, invoices, cancel).
 pub fn portal_url(ep: &Endpoint) -> Result<String, String> {
-    let v = request(ep, "POST", "/api/billing/portal", Some(&json!({})))?;
-    v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).map(str::to_string).ok_or_else(|| "Stripe didn't give a page to manage the subscription.".into())
+    let v = request(ep, "POST", "/api/billing/portal", Some(&json!({}))).map_err(|e| payment_problem(&e))?;
+    v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).map(str::to_string).ok_or_else(|| PAYMENTS_DOWN.into())
 }
 
 /// Opens a web page in the person's browser (payments happen there, with Stripe).
@@ -659,6 +681,40 @@ fn parse_accounts(v: &Value) -> Vec<BankAccount> {
             current: a.get("balances").and_then(|b| b.get("current")).and_then(Value::as_f64),
         })
         .collect()
+}
+
+/// The Checken account that already tracks bank account `b` of `institution`
+/// (being connected as `item_id`), if any, besides ones in `used`:
+/// - one at the same bank with the same last four digits (from an earlier
+///   connection, a bank file, or digits in its name), even one an earlier
+///   connection of the same bank feeds (connecting the bank twice), which
+///   then moves to this connection;
+/// - else an unlinked one with the same name (or the same bank's account with
+///   the same name), unless its last four digits differ.
+pub fn already_tracked(ledger: &crate::model::Ledger, item_id: &str, institution: &str, b: &BankAccount, used: &[u32]) -> Option<u32> {
+    use crate::model::{Account, same_bank};
+    // Open, not taken by another of this bank's accounts, and not fed by
+    // another bank account on this connection.
+    let open = |a: &Account| !a.closed && !used.contains(&a.id) && !ledger.plaid.links.get(&a.id).is_some_and(|l| l.item_id == item_id);
+    let unlinked = |a: &Account| !ledger.plaid.links.contains_key(&a.id);
+    // The same bank, known on both sides.
+    let known_same_bank = |inst: &str| !inst.is_empty() && !institution.is_empty() && same_bank(inst, institution);
+    let by_digits = ledger.accounts.iter().find(|a| {
+        let (inst, mask) = ledger.bank_identity(a);
+        open(a)
+            && !b.mask.is_empty()
+            && mask == b.mask
+            && if unlinked(a) { same_bank(&inst, institution) && (known_same_bank(&inst) || a.kind == b.checken_kind()) } else { known_same_bank(&inst) }
+    });
+    let by_name = || {
+        ledger.accounts.iter().find(|a| {
+            let (inst, mask) = ledger.bank_identity(a);
+            let named = a.name.eq_ignore_ascii_case(&b.name) || (!b.official_name.is_empty() && a.name.eq_ignore_ascii_case(&b.official_name));
+            let other_account = !mask.is_empty() && !b.mask.is_empty() && mask != b.mask;
+            open(a) && named && !other_account && (unlinked(a) || known_same_bank(&inst))
+        })
+    };
+    by_digits.or_else(by_name).map(|a| a.id)
 }
 
 /// One account at the bank, as Plaid describes it.
@@ -1081,6 +1137,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connecting_a_bank_again_finds_the_accounts_it_already_feeds() {
+        use crate::model::{Account, AccountKind, Ledger};
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let acct = |id, name: &str, inst: &str, mask: &str| Account {
+            id,
+            name: name.into(),
+            kind: AccountKind::Checking,
+            opening_balance: 0.0,
+            opening_date: d,
+            closed: false,
+            institution: inst.into(),
+            mask: mask.into(),
+        };
+        let mut l = Ledger::default();
+        // Fed by an earlier connection of the same bank, under another name.
+        l.accounts.push(acct(1, "Household", "", ""));
+        l.plaid.items.push(PlaidItem { item_id: "old".into(), institution: "Chase".into(), ..Default::default() });
+        l.plaid.links.insert(1, PlaidLink { item_id: "old".into(), account_id: "x".into(), name: "Main Checking".into(), mask: "1111".into() });
+        // From a bank file of the same bank.
+        l.accounts.push(acct(2, "Business", "JPMorgan Chase Bank, N.A.", "2222"));
+        // Same name but another account (other digits).
+        l.accounts.push(acct(3, "Savings", "Chase", "9999"));
+        // Another bank's account with the same digits, fed by its own connection.
+        l.accounts.push(acct(4, "Other", "", ""));
+        l.plaid.items.push(PlaidItem { item_id: "wf".into(), institution: "Wells Fargo".into(), ..Default::default() });
+        l.plaid.links.insert(4, PlaidLink { item_id: "wf".into(), account_id: "y".into(), name: "Checking".into(), mask: "3333".into() });
+        let bank = |name: &str, mask: &str| BankAccount { account_id: format!("new-{mask}"), name: name.into(), mask: mask.into(), kind: "depository".into(), subtype: "checking".into(), ..Default::default() };
+        let found = |b: &BankAccount| already_tracked(&l, "new", "Chase", b, &[]);
+        assert_eq!(found(&bank("Main Checking", "1111")), Some(1));
+        assert_eq!(found(&bank("Pop Design Checking", "2222")), Some(2));
+        assert_eq!(found(&bank("Savings", "4444")), None);
+        assert_eq!(found(&bank("Checking", "3333")), None);
+        assert_eq!(already_tracked(&l, "new", "Chase", &bank("Main Checking", "1111"), &[1]), None);
+        assert!(crate::model::same_bank("Chase", "JPMorgan Chase Bank, N.A."));
+        assert!(!crate::model::same_bank("Chase", "Wells Fargo"));
+        assert_eq!(acct(9, "Visa (...4004)", "", "").mask_in_name().as_deref(), Some("4004"));
+        assert_eq!(acct(9, "Checking ••1840", "", "").mask_in_name().as_deref(), Some("1840"));
+        assert_eq!(acct(9, "Checking 2026", "", "").mask_in_name(), None);
+    }
+
+    #[test]
+    fn payment_problems_never_show_stripe_internals() {
+        let stripe = answer(502, json!({"error_message": "Stripe: Invalid line_items[0]: the product tax code is missing.", "error_code": "STRIPE_ERROR"})).unwrap_err();
+        assert_eq!(payment_problem(&stripe), PAYMENTS_DOWN);
+        assert_eq!(payment_problem("The Plaid server answered 500: \"oops\""), PAYMENTS_DOWN);
+        let sign_in = answer(403, json!({"error_message": "Sign in with your email before subscribing.", "error_code": "EMAIL_REQUIRED"})).unwrap_err();
+        assert_eq!(payment_problem(&sign_in), "Sign in with your email before subscribing.");
+        assert!(payment_problem("Couldn't reach the Plaid server (timeout). Is it running?").starts_with("Couldn't reach Bank Sync"));
+    }
+
+    #[test]
     fn switching_to_the_test_server_and_back_keeps_everything() {
         let mut p = PlaidData { subscriber_key: "prod-key".into(), ..Default::default() };
         p.items.push(PlaidItem { item_id: "real-bank".into(), ..Default::default() });
@@ -1184,7 +1291,7 @@ mod tests {
     fn sync_adds_matches_updates_and_removes() {
         let mut l = Ledger::default();
         let d = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
-        l.accounts.push(Account { id: 1, name: "Main".into(), kind: AccountKind::Checking, opening_balance: 0.0, opening_date: d, closed: false });
+        l.accounts.push(Account { id: 1, name: "Main".into(), kind: AccountKind::Checking, opening_balance: 0.0, opening_date: d, closed: false, institution: String::new(), mask: String::new() });
         l.plaid.items.push(PlaidItem { item_id: "item".into(), institution: "Bank".into(), ..Default::default() });
         l.plaid.links.insert(1, PlaidLink { item_id: "item".into(), account_id: "acc".into(), ..Default::default() });
         // Already imported from Quicken: matched, not duplicated.

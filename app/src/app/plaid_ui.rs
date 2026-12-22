@@ -393,7 +393,7 @@ impl App {
                     self.plaid.failures.push(e);
                 }
                 Msg::Connected { item_id, institution, accounts } => {
-                    let choices = self.default_choices(&item_id, &accounts);
+                    let choices = self.default_choices(&item_id, &institution, &accounts);
                     let institution = if institution.is_empty() { "your bank".to_string() } else { institution };
                     self.plaid.connect = Some(ConnectDialog { item_id, institution, accounts, choices });
                     // A check run (CHECKEN_PLAID=demo-sync) accepts the suggestions and downloads.
@@ -589,28 +589,33 @@ impl App {
         }
     }
 
-    /// Bank accounts go into an unlinked Checken account with the same name
-    /// or the same last four digits; otherwise into a new account.
-    fn default_choices(&self, item_id: &str, accounts: &[BankAccount]) -> Vec<Choice> {
+    /// Where each bank account goes by default, so a bank account Checken
+    /// already tracks isn't added twice:
+    /// 1. the account it's already linked to on this connection;
+    /// 2. an account at the same bank with the same last four digits (from an
+    ///    earlier connection, a bank file, or digits in its name), even one
+    ///    an earlier connection of the same bank feeds, which then moves here;
+    /// 3. an unlinked account with the same name (or the same bank's account
+    ///    with the same name), unless its last four digits differ;
+    /// otherwise a new account.
+    fn default_choices(&self, item_id: &str, institution: &str, accounts: &[BankAccount]) -> Vec<Choice> {
         let mut used: Vec<u32> = Vec::new();
         let mut target = self.plaid.target;
+        let ledger = &self.ledger;
         accounts
             .iter()
             .map(|b| {
                 // Already linked from an earlier connection of this bank.
-                if let Some((acct, _)) = self.ledger.plaid.links.iter().find(|(_, l)| l.item_id == item_id && l.account_id == b.account_id) {
+                if let Some((acct, _)) = ledger.plaid.links.iter().find(|(_, l)| l.item_id == item_id && l.account_id == b.account_id) {
                     used.push(*acct);
                     return Choice::Existing(*acct);
                 }
-                let free = |a: &Account| !a.closed && !self.ledger.plaid.links.contains_key(&a.id) && !used.contains(&a.id);
-                let by_name = self.ledger.accounts.iter().find(|a| {
-                    free(a) && (a.name.eq_ignore_ascii_case(&b.name) || (!b.mask.is_empty() && a.name.contains(&b.mask)) || (!b.official_name.is_empty() && a.name.eq_ignore_ascii_case(&b.official_name)))
-                });
-                if let Some(a) = by_name {
-                    used.push(a.id);
-                    return Choice::Existing(a.id);
+                if let Some(a) = plaid::already_tracked(ledger, item_id, institution, b, &used) {
+                    used.push(a);
+                    return Choice::Existing(a);
                 }
-                if let Some(t) = target.take().filter(|t| self.ledger.account(*t).is_some_and(free)) {
+                let open = |a: &Account| !a.closed && !used.contains(&a.id) && !ledger.plaid.links.contains_key(&a.id);
+                if let Some(t) = target.take().filter(|t| ledger.account(*t).is_some_and(open)) {
                     used.push(t);
                     return Choice::Existing(t);
                 }
@@ -692,7 +697,8 @@ impl App {
             let url = match plaid::checkout_url(&server) {
                 Ok(Some(u)) => u,
                 Ok(None) => return say(Msg::Subscribed),
-                Err(e) => return say(Msg::Failed(format!("Couldn't start the payment: {e}"))),
+                // Already plain (plaid::payment_problem): no Stripe internals.
+                Err(e) => return say(Msg::Failed(e)),
             };
             if let Err(e) = plaid::open_in_browser(&url) {
                 say(Msg::Failed(e));
@@ -1035,7 +1041,7 @@ impl App {
         self.plaid_job("Opening your subscription with Stripe…", ctx, move |tx| {
             let r = plaid::portal_url(&server).and_then(|u| plaid::open_in_browser(&u));
             if let Err(e) = r {
-                let _ = tx.send(Msg::Failed(format!("Couldn't open the subscription page: {e}")));
+                let _ = tx.send(Msg::Failed(e));
             }
             wake.request_repaint();
         });
@@ -1170,7 +1176,7 @@ impl App {
                 Choice::New(kind) => {
                     let id = self.ledger.next_account_id();
                     let name = self.ledger.unique_account_name(&b.name, None);
-                    self.ledger.accounts.push(Account { id, name, kind, opening_balance: 0.0, opening_date: today(), closed: false });
+                    self.ledger.accounts.push(Account { id, name, kind, opening_balance: 0.0, opening_date: today(), closed: false, institution: String::new(), mask: String::new() });
                     fresh.push((id, b.account_id.clone()));
                     id
                 }
@@ -1178,6 +1184,17 @@ impl App {
             // One Checken account follows one bank account.
             self.ledger.plaid.links.retain(|a, l| *a != acct && !(l.item_id == d.item_id && l.account_id == b.account_id));
             self.ledger.plaid.links.insert(acct, PlaidLink { item_id: d.item_id.clone(), account_id: b.account_id.clone(), name: b.name.clone(), mask: b.mask.clone() });
+            // Remember which account at which bank this is, so connecting the
+            // bank again (or a bank file from it) finds it.
+            let bank = self.ledger.plaid.item(&d.item_id).map(|i| i.institution.clone()).filter(|i| i != "your bank").unwrap_or_default();
+            if let Some(a) = self.ledger.accounts.iter_mut().find(|a| a.id == acct) {
+                if !b.mask.is_empty() {
+                    a.mask = b.mask.clone();
+                }
+                if !bank.is_empty() {
+                    a.institution = bank;
+                }
+            }
         }
         self.plaid.fresh = fresh;
         // Forget downloads whose transactions no longer exist (deleted accounts and such).

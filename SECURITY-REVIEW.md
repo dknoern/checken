@@ -97,7 +97,7 @@ curl follows redirects without `--proto =https`. The download link always points
 
 - `permissions: contents: write` is set for the whole workflow, so build jobs on every branch push run third-party actions with write access. Give write access only to the `release` job.
 - Pin actions to commit SHAs rather than tags such as `@v4` or `@stable`, and pin the `rust:1-bookworm` image to a digest.
-- The Mac build is only ad-hoc signed (`codesign --sign -`) and the Windows installer isn't signed. Users can't tell a real installer from a fake one, and they learn to click past security warnings. Notarizing (Mac) and Authenticode signing (Windows) are worth it once there's a paying audience.
+- The Mac build is now signed with a Developer ID and notarized (when the Apple secrets are set; otherwise it falls back to ad-hoc signing). The Windows installer still isn't signed, so Windows users can't tell a real installer from a fake one, and they learn to click past SmartScreen warnings. Authenticode signing (Windows) is worth it once there's a paying audience.
 
 ### 8. Dependency vulnerabilities weren't checked
 

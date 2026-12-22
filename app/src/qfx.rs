@@ -163,6 +163,7 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         statements.push(s);
     }
 
+    let institution = org.trim().to_string();
     let bank = if org.is_empty() { "Bank".to_string() } else { org };
     let mut out = Parsed {
         rows: Vec::new(),
@@ -173,6 +174,7 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         date_format: crate::import::DateFormat::IsoDash,
         account_kinds: BTreeMap::new(),
         masks: BTreeMap::new(),
+        institution,
         synthetic_openings: Default::default(),
     };
     for s in statements {
@@ -309,7 +311,7 @@ mod tests {
         assert_eq!(p.rows[0].amount, 0.32);
         let mut l = Ledger::default();
         let d = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        l.accounts.push(Account { id: 7, name: "Rainy Day 1111".into(), kind: AccountKind::Savings, opening_balance: 0.0, opening_date: d, closed: false });
+        l.accounts.push(Account { id: 7, name: "Rainy Day 1111".into(), kind: AccountKind::Savings, opening_balance: 0.0, opening_date: d, closed: false, institution: String::new(), mask: String::new() });
         assert_eq!(default_targets(&l, &p).get("Chase Savings ••1111"), Some(&Target::Existing(7)));
         assert!(parse("Date,Amount\n").is_err());
     }

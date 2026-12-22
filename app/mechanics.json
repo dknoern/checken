@@ -180,6 +180,20 @@
       "source": "src/app/plaid_ui.rs plaid_start_checkout"
     },
     {
+      "name": "Bank Sync product tax code (Stripe Tax, default)",
+      "group": "billing",
+      "value": "txcd_10103000",
+      "unit": "Stripe tax code (SaaS - personal use; BANK_SYNC_TAX_CODE)",
+      "source": "node/billing.js TAX_CODE"
+    },
+    {
+      "name": "payment error shown to people",
+      "group": "billing",
+      "value": "Bank Sync payments are having trouble right now. Please try again in a little while.",
+      "unit": "text (Stripe and server details never shown)",
+      "source": "src/plaid.rs PAYMENTS_DOWN, payment_problem"
+    },
+    {
       "name": "server re-reads subscription from Stripe at most every",
       "group": "billing",
       "value": 60,

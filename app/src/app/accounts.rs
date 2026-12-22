@@ -491,7 +491,7 @@ impl App {
             }
             None => {
                 let id = self.ledger.next_account_id();
-                self.ledger.accounts.push(Account { id, name: name.clone(), kind: f.kind, opening_balance: open, opening_date: date, closed: false });
+                self.ledger.accounts.push(Account { id, name: name.clone(), kind: f.kind, opening_balance: open, opening_date: date, closed: false, institution: String::new(), mask: String::new() });
                 self.status = format!("Added {name}. Click New to enter its first transaction.");
                 self.open_register(Some(id));
             }

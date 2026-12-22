@@ -111,6 +111,28 @@ pub struct Account {
     pub opening_date: NaiveDate,
     #[serde(default)]
     pub closed: bool,
+    /// The bank it's at, when known (from a bank connection or a bank file),
+    /// so connecting that bank again finds it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub institution: String,
+    /// The last four digits of its number at the bank, when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mask: String,
+}
+
+impl Account {
+    /// The last four digits written in its name ("Checking ••1234",
+    /// "Visa (...4004)"): a bank file's own account names carry them.
+    pub fn mask_in_name(&self) -> Option<String> {
+        let name = self.name.trim_end_matches([')', ' ']);
+        let digits: String = name.chars().rev().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() != 4 {
+            return None;
+        }
+        let before = name[..name.len() - 4].trim_end();
+        let marked = ["••", "...", "***", "x", "X", "#", "*", "-", "…"].iter().any(|m| before.ends_with(m));
+        marked.then(|| digits.chars().rev().collect())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -869,6 +891,26 @@ impl Ledger {
         self.accounts.iter().find(|a| Some(a.id) != except && a.name.trim().eq_ignore_ascii_case(name))
     }
 
+    /// The bank and last four digits Checken knows for an account (blank when
+    /// not known): its own record, else its bank connection's, else digits
+    /// written in its name.
+    pub fn bank_identity(&self, a: &Account) -> (String, String) {
+        let link = self.plaid.links.get(&a.id);
+        let mask = if !a.mask.is_empty() {
+            a.mask.clone()
+        } else if let Some(l) = link.filter(|l| !l.mask.is_empty()) {
+            l.mask.clone()
+        } else {
+            a.mask_in_name().unwrap_or_default()
+        };
+        let institution = if !a.institution.is_empty() {
+            a.institution.clone()
+        } else {
+            link.and_then(|l| self.plaid.item(&l.item_id)).map(|i| i.institution.clone()).unwrap_or_default()
+        };
+        (institution, mask)
+    }
+
     /// `base`, or "base 2", "base 3"... the first no other account has.
     pub fn unique_account_name(&self, base: &str, except: Option<u32>) -> String {
         let base = base.trim();
@@ -1209,6 +1251,8 @@ impl Ledger {
             opening_balance: opening,
             opening_date: start,
             closed: false,
+            institution: String::new(),
+            mask: String::new(),
         };
         l.accounts = vec![
             acct(1, "Everyday Checking", AccountKind::Checking, 2450.00),
@@ -1361,6 +1405,22 @@ impl Ledger {
 
 /// A transfer category (as Quicken and Mint exports name them): money moving
 /// between the person's own accounts, which reports leave out of spending and income.
+/// Whether two bank names can be the same bank: a blank one isn't known, so
+/// it can be; otherwise one's words appear in the other's ("Chase" and
+/// "JPMorgan Chase Bank, N.A."), ignoring case, punctuation and words like
+/// "Bank" or "Credit Union".
+pub fn same_bank(a: &str, b: &str) -> bool {
+    const FILLER: [&str; 12] = ["bank", "the", "of", "na", "n", "a", "inc", "co", "credit", "union", "fcu", "financial"];
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).filter(|w| !w.is_empty() && !FILLER.contains(&w.as_str())).collect()
+    };
+    let (wa, wb) = (words(a), words(b));
+    if wa.is_empty() || wb.is_empty() {
+        return a.trim().is_empty() || b.trim().is_empty() || a.trim().eq_ignore_ascii_case(b.trim());
+    }
+    wa.iter().all(|w| wb.contains(w)) || wb.iter().all(|w| wa.contains(w))
+}
+
 pub fn is_transfer_category(name: &str) -> bool {
     let n = name.trim().to_lowercase();
     n == "transfer" || n.starts_with("transfer:") || n == "credit card payment" || (n.starts_with('[') && n.ends_with(']'))
@@ -1423,7 +1483,7 @@ mod tests {
     #[test]
     fn account_names_stay_different() {
         let d = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
-        let acct = |id, name: &str| Account { id, name: name.into(), kind: AccountKind::CreditCard, opening_balance: 0.0, opening_date: d, closed: false };
+        let acct = |id, name: &str| Account { id, name: name.into(), kind: AccountKind::CreditCard, opening_balance: 0.0, opening_date: d, closed: false, institution: String::new(), mask: String::new() };
         let mut l = Ledger::default();
         l.accounts = vec![acct(1, "Visa"), acct(2, "visa "), acct(3, "Visa 2"), acct(4, "Amex")];
         // Taken ignoring case and spaces at the ends; an account's own name isn't.
@@ -1441,7 +1501,7 @@ mod tests {
     #[test]
     fn merging_accounts_keeps_the_total() {
         let d = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
-        let acct = |id, kind, opening, day| Account { id, name: format!("A{id}"), kind, opening_balance: opening, opening_date: d + chrono::Days::new(day), closed: false };
+        let acct = |id, kind, opening, day| Account { id, name: format!("A{id}"), kind, opening_balance: opening, opening_date: d + chrono::Days::new(day), closed: false, institution: String::new(), mask: String::new() };
         let txn = |id, account, amount, transfer: Option<u32>| Transaction {
             id,
             account,

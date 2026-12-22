@@ -44,6 +44,8 @@ pub struct Parsed {
     pub account_kinds: BTreeMap<String, AccountKind>,
     /// Each account's last four digits, when the file gives its number.
     pub masks: BTreeMap<String, String>,
+    /// The bank the file comes from, when it says (bank files do).
+    pub institution: String,
     /// Rows Checken made up from a bank file's balance, to start a new account
     /// at the bank's balance; ignored for accounts already in Checken.
     pub synthetic_openings: std::collections::BTreeSet<usize>,
@@ -452,6 +454,7 @@ pub fn parse(text: &str, fallback_account: &str) -> Result<Parsed, String> {
         date_format: format.unwrap_or(DateFormat::MonthDayYear2),
         account_kinds,
         masks,
+        institution: String::new(),
         synthetic_openings: Default::default(),
     })
 }
@@ -685,6 +688,15 @@ pub fn apply(ledger: &mut Ledger, parsed: &Parsed, targets: &BTreeMap<String, Ta
                 a.closed = false;
                 out.reopened += 1;
             }
+            // A bank file says which account at which bank this is: remember it.
+            if let (Some(a), Some(m)) = (ledger.accounts.iter_mut().find(|a| a.id == *id), parsed.masks.get(name).filter(|m| !m.is_empty())) {
+                if a.mask.is_empty() {
+                    a.mask = m.clone();
+                    if a.institution.is_empty() {
+                        a.institution = parsed.institution.clone();
+                    }
+                }
+            }
         }
     }
     // Make the new accounts, opened on their opening balance's date (or their first line's).
@@ -701,7 +713,10 @@ pub fn apply(ledger: &mut Ledger, parsed: &Parsed, targets: &BTreeMap<String, Ta
         }
         let id = ledger.next_account_id();
         let unique = ledger.unique_account_name(name, None);
-        ledger.accounts.push(Account { id, name: unique, kind: *kind, opening_balance: opening, opening_date: open_date, closed: false });
+        // The bank and last four digits, so connecting the bank later finds it.
+        let mask = parsed.masks.get(name).cloned().unwrap_or_default();
+        let institution = if mask.is_empty() { String::new() } else { parsed.institution.clone() };
+        ledger.accounts.push(Account { id, name: unique, kind: *kind, opening_balance: opening, opening_date: open_date, closed: false, institution, mask });
         made.insert(name.clone(), id);
         out.accounts_made += 1;
     }
@@ -795,7 +810,12 @@ pub fn default_targets(ledger: &Ledger, parsed: &Parsed) -> BTreeMap<String, Tar
             // the account's name or on its bank connection.
             let mask = parsed.masks.get(name).filter(|m| !m.is_empty());
             let by_mask = |a: &&Account| {
-                mask.is_some_and(|m| !a.closed && (a.name.contains(m.as_str()) || ledger.plaid.links.get(&a.id).is_some_and(|l| l.mask == *m)))
+                mask.is_some_and(|m| {
+                    let (inst, known) = ledger.bank_identity(a);
+                    !a.closed
+                        && (known == *m || a.name.contains(m.as_str()))
+                        && crate::model::same_bank(&inst, &parsed.institution)
+                })
             };
             let found = ledger.accounts.iter().find(|a| a.name.eq_ignore_ascii_case(name)).or_else(|| ledger.accounts.iter().find(by_mask));
             let t = match found {
